@@ -185,6 +185,13 @@ if [ -n "${LLDP_PERM_DENIED:-}" ]; then
     echo "Permission denied on /run/lldpd.socket" >&2; exit 1
 fi
 if [ -n "${LLDP_EMPTY:-}" ]; then exit 0; fi
+# Default fixture reproduces the *shape* of real CDP output captured from a
+# managed router on 2026-11-29, with every identifier replaced by a synthetic
+# value so the suite does not publish a real network's topology. The shape is
+# what matters, and it defeats a positional parser in two ways: the Interface
+# line ends in a Time field, and SysDescr wraps onto a second line that itself
+# contains colons.
+if [ -n "${LLDP_VLAN:-}" ]; then
 cat <<'NB'
 -------------------------------------------------------------------------------
 LLDP neighbors:
@@ -201,6 +208,26 @@ Interface:    eth0, via: LLDP, RID: 1, Time: 0 day, 00:01:12
   VLAN:         10, IP allowed
   VLAN:         20, untagged
 NB
+else
+cat <<'NB'
+-------------------------------------------------------------------------------
+LLDP neighbors:
+-------------------------------------------------------------------------------
+Interface:    eth0, via: CDPv1, RID: 1, Time: 0 day, 00:07:14
+  Chassis:
+    ChassisID:    local core-sw-01
+    SysName:      core-sw-01
+    SysDescr:     ExampleOS running on
+                  9.9.9 2020-01-01 00:00:00
+    MgmtIP:       10.0.0.254
+    Capability:   Router, on
+  Port:
+    PortID:       ifname Gi0/1
+    PortDescr:    Gi0/1
+    TTL:          121
+-------------------------------------------------------------------------------
+NB
+fi
 EOF
 
 chmod +x "$BIN"/*
@@ -294,12 +321,31 @@ printf '1' > "$NIC/carrier"
 
 echo ""
 echo "== lldp =="
+# CDP fixture shaped like real managed-router output (see the lldpcli stub);
+# all identifiers synthetic.
 run lldp
-ck "parses the switch name" "switch     core-switch-01" "$OUT"
-ck "parses the port id" "port       Gi0/12" "$OUT"
-ck "parses the management IP" "mgmtip     192.168.50.254" "$OUT"
-ck "parses VLANs" "vlan       10" "$OUT"
+ck "iface is the interface, not the trailing Time field" "iface      eth0" "$OUT"
+ckno "the Time field does not leak into the output" "00:07:14" "$OUT"
+ck "reports the discovery protocol (CDP here, not LLDP)" "via        CDPv1" "$OUT"
+ck "parses the switch name" "switch     core-sw-01" "$OUT"
+ck "strips the local chassis token" "chassis    core-sw-01" "$OUT"
+ck "parses the management IP" "mgmtip     10.0.0.254" "$OUT"
+ck "parses the first SysDescr line" "descr      ExampleOS running on" "$OUT"
+ck "keeps the wrapped SysDescr continuation, colons and all" "9.9.9 2020-01-01 00:00:00" "$OUT"
+ck "strips the PortID type token (ifname)" "port       Gi0/1" "$OUT"
+ck "parses the port description" "portname   Gi0/1" "$OUT"
+ck "parses the capability" "cap        Router, on" "$OUT"
+ckno "does not emit a TTL row" "ttl " "$OUT"
 width_ok "$OUT" && ok "lldp output fits 53 columns" || bad "lldp output exceeds 53 columns"
+
+# The LLDP variant, with VLAN TLVs and the mac/local identifier forms.
+OUT="$(LLDP_VLAN=1 bash "$ETH" lldp 2>&1)"
+ck "LLDP variant: parses the switch name" "switch     core-switch-01" "$OUT"
+ck "LLDP variant: strips the mac chassis token" "chassis    02:11:22:33:44:55" "$OUT"
+ck "LLDP variant: strips the local PortID token" "port       Gi0/12" "$OUT"
+ck "LLDP variant: parses VLANs" "vlan       10" "$OUT"
+ck "LLDP variant: reports the protocol" "via        LLDP" "$OUT"
+width_ok "$OUT" && ok "lldp (LLDP variant) fits 53 columns" || bad "lldp (LLDP variant) exceeds 53 columns"
 OUT="$(LLDP_EMPTY=1 bash "$ETH" lldp 2>&1)"
 ck "no neighbour explains that home gear does not advertise" "no LLDP/CDP neighbour on eth0" "$OUT"
 ck "no-neighbour case mentions unmanaged switches" "unmanaged switch" "$OUT"

@@ -166,17 +166,50 @@ cmd_lldp() {
         echo "enough to hear one frame (up to ~30s)."
         return 0
     fi
+    # Parse by recognised field name, not by position or by "has a colon".
+    # lldpcli's real output defeats both shortcuts: the Interface line ends in a
+    # Time field, so $NF printed the elapsed time instead of the interface, and
+    # some devices wrap SysDescr onto a second line that itself contains colons
+    # (a version stamp). Anything that is not a known key is treated as a
+    # continuation of the last value, so the wrapped half is kept.
     awk '
-        /^[A-Za-z].*: *$/        { next }
-        /Interface:/             { printf "\n%-10s %s\n", "iface", $NF }
-        /ChassisID:/             { printf "%-10s %s\n", "chassis", $NF }
-        /SysName:/               { printf "%-10s %s\n", "switch", substr($0, index($0,$2)) }
-        /SysDescr:/              { printf "%-10s %s\n", "descr", substr($0, index($0,$2)) }
-        /PortID:/                { printf "%-10s %s\n", "port", $NF }
-        /PortDescr:/             { printf "%-10s %s\n", "portname", substr($0, index($0,$2)) }
-        /MgmtIP:/                { printf "%-10s %s\n", "mgmtip", $NF }
-        /VLAN:/                  { printf "%-10s %s\n", "vlan", $2 }
-        /unknown TLV/            { next }
+        function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+        function known(k) {
+            return k ~ /^(Interface|ChassisID|SysName|SysDescr|MgmtIP|Capability|PortID|PortDescr|TTL)$/ || k ~ /^VLAN/
+        }
+        BEGIN { pending = "" }
+        {
+            key = ""; val = $0
+            if ($0 ~ /:/) {
+                k = $0; sub(/:.*/, "", k); k = trim(k)
+                if (known(k)) { key = k; sub(/^[^:]*:[ \t]*/, "", val); val = trim(val) }
+            }
+            if (key == "") {
+                if (pending != "") {
+                    v = trim($0)
+                    if (v != "" && v !~ /^-+$/) printf "%-10s %s\n", "", v
+                }
+                next
+            }
+            pending = ""
+            if (val == "") next                       # section header: Chassis: / Port:
+            if (key == "Interface") {
+                n = split(val, a, ",")
+                printf "\n%-10s %s\n", "iface", trim(a[1])
+                for (i = 2; i <= n; i++) if (a[i] ~ /via:/) {
+                    p = a[i]; sub(/.*via:[ \t]*/, "", p)
+                    printf "%-10s %s\n", "via", trim(p)
+                }
+            }
+            else if (key == "ChassisID")  { v = val; sub(/^(local|mac|network)[ \t]+/, "", v); printf "%-10s %s\n", "chassis", v }
+            else if (key == "SysName")    { printf "%-10s %s\n", "switch", val }
+            else if (key == "SysDescr")   { printf "%-10s %s\n", "descr", val; pending = "descr" }
+            else if (key == "MgmtIP")     { printf "%-10s %s\n", "mgmtip", val }
+            else if (key == "Capability") { printf "%-10s %s\n", "cap", val }
+            else if (key == "PortID")     { v = val; sub(/^(local|ifname|mac|network)[ \t]+/, "", v); printf "%-10s %s\n", "port", v }
+            else if (key == "PortDescr")  { printf "%-10s %s\n", "portname", val }
+            else if (key ~ /^VLAN/)       { split(val, va, ","); printf "%-10s %s\n", "vlan", trim(va[1]) }
+        }
     ' <<< "$out"
     return 0
 }
