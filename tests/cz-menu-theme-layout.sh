@@ -53,6 +53,8 @@ render_main()    { main_screen; }
 render_sub()     { printf '%s' "$Z" | m_audio; }
 render_system()  { printf '%s' "$Z" | m_system; }
 render_display() { printf '%s' "$Z" | m_display; }
+render_network() { printf '%s' "$Z" | m_network; }
+render_eth()     { printf '%s' "$Z" | m_eth; }
 strip() { sed 's/\x1b\[[0-9;]*m//g'; }
 check() {
     local label="$1" body="$2" bad=0 w l rows
@@ -70,10 +72,15 @@ check() {
 }
 render_ask() { printf 'n' | ask "Reboot the device?"; }
 main_s="$(render_main | strip)"; sub_s="$(render_sub | strip)"; sys_s="$(render_system | strip)"; disp_s="$(render_display | strip)"
+net_s="$(render_network | strip)"; eth_s="$(render_eth | strip)"
 check "MAIN" "$main_s"; a=$?
 check "AUDIO submenu" "$sub_s"; b=$?
 check "SYSTEM submenu" "$sys_s"; s=$?
 check "DISPLAY submenu" "$disp_s"; d=$?
+# The Eth submenu is the one that overflowed: nine entries rendered 15 rows on a
+# 14-row panel. Rendering it here is what keeps it at seven.
+check "NETWORK submenu" "$net_s"; n=$?
+check "ETH submenu" "$eth_s"; e=$?
 check "CONFIRM(ask)" "$(render_ask | strip)"; c=$?
 # Status bar fields per context.
 st=0
@@ -132,7 +139,7 @@ echo "  rendered=[$(echo $rendered | tr -s ' ')] dispatched=[$(echo $dispatched 
 # label with a marker that must appear in the command its key dispatches.
 declare -A EXPECT=( [Camera]=cz-camera [Music]=cmus [News]=cz-news
                     [Recorder]=cz-record [IR]=m_ir [System]=m_system
-                    [CLI]=tmux [WiFi]=m_net [Files]=cz-files [Logout]=do_logout )
+                    [CLI]=tmux [Network]=m_network [Files]=cz-files [Logout]=do_logout )
 CASELINES=$(grep -E '^      [0-9]\)' "$SRC" | sed 's/^      //')
 pair=0
 while read -r key label; do
@@ -155,4 +162,4 @@ printf '\n' | ask "Q?" >/dev/null; r4=$?
 beh=0; [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 1 ] && [ "$r4" = 1 ] || beh=1
 echo "ask accepts y/Y only (y=$r1 Y=$r2 n=$r3 enter=$r4): $([ $beh = 0 ] && echo OK || echo FAIL)"
 echo
-if [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$s" = 0 ] && [ "$d" = 0 ] && [ "$c" = 0 ] && [ "$beh" = 0 ] && [ "$st" = 0 ] && [ "$bind" = 0 ] && [ "$sig" = 0 ] && [ "$pair" = 0 ]; then echo "LAYOUT OK"; else echo "LAYOUT PROBLEM"; exit 1; fi
+if [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$s" = 0 ] && [ "$d" = 0 ] && [ "$c" = 0 ] && [ "$n" = 0 ] && [ "$e" = 0 ] && [ "$beh" = 0 ] && [ "$st" = 0 ] && [ "$bind" = 0 ] && [ "$sig" = 0 ] && [ "$pair" = 0 ]; then echo "LAYOUT OK"; else echo "LAYOUT PROBLEM"; exit 1; fi

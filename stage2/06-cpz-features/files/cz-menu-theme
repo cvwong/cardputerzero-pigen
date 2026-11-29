@@ -249,7 +249,32 @@ m_net() {
       "Radio on/off"    'cz-wifi radio' \
       "Scan and join"   '!m_adapters scan' \
       "Hidden network"  '!m_adapters hidden' \
-      "Network"         'ip -brief addr; ip route'
+      "IP / routes"     'ip -brief addr; ip route'
+}
+
+# Key 8 on the main screen. WiFi and the wired tool sit here as siblings rather
+# than both on the main screen because all ten digit keys were already taken.
+m_network() {
+    menu NETWORK main \
+      "WiFi"      '!m_net' \
+      "Eth Tool"  '!m_eth'
+}
+
+# Wired diagnostics, a text-mode subset of LAN Devil (MIT). Seven entries, not
+# the nine menu() could dispatch: each entry costs a row, and with the box,
+# title, status line, separator and "0 Back" that is entries+6 rows against a
+# 14-row panel (13 under tmux). Nine rendered 15 rows and overflowed the screen.
+# Ping, DNS and trace are one entry because they answer one question - does this
+# cable actually reach the internet - which is also how upstream groups them.
+m_eth() {
+    menu ETH main \
+      "Status"          'cz-eth status' \
+      "Link"            'cz-eth link' \
+      "DHCP lease"      'cz-eth lease' \
+      "Switch LLDP"     'cz-eth lldp' \
+      "Internet check"  'cz-eth ping; cz-eth dns; cz-eth trace' \
+      "ARP sweep"       'cz-eth arp' \
+      "TCP ports"       'cz-eth ports'
 }
 
 m_ir() {
@@ -309,7 +334,7 @@ main_screen() {
     row2 1 "Camera" 5 "IR"
     row2 2 "Music"  6 "System"
     row2 3 "News"   7 "CLI"
-    row2 4 "Recorder" 8 "WiFi"
+    row2 4 "Recorder" 8 "Network"
     row2 9 "Files"  0 "Logout"
     bsep
     brow "  press a number to select" "${DIM}  press a number to select${R}"
@@ -331,7 +356,7 @@ while :; do
       5) m_ir ;;
       6) m_system ;;
       7) clear; tmux -f /etc/cz-tmux.conf new-session -A -s main ;;
-      8) m_net ;;
+      8) m_network ;;
       9) need cz-files && cz-files ;;
       0) do_logout ;;
     esac

@@ -12,3 +12,17 @@ v4l-utils
 # depending on a Wayland client's keybinding. fonts-dejavu-core stays because
 # fontconfig-config lists it as an alternative, and 2 MB is not worth the risk.
 fonts-dejavu-core
+# cz-eth's wired diagnostics. Declared here rather than relied on transitively:
+#   lldpd           LLDP/CDP switch identification, the one genuinely new tool
+#                   (607 KB plus libraries). Configured receive-only in
+#                   01-run.sh, so it listens and never advertises.
+#   netcat-openbsd  the TCP service check. It was only present because
+#                   cloud-init happens to depend on it, and config sets
+#                   ENABLE_CLOUD_INIT=0 - so an auto-installed package that
+#                   07-trim's repeated `apt-get autoremove --purge` could drop
+#                   was load-bearing for a menu entry. Listing it makes apt
+#                   mark it manual and immune to that.
+# ethtool (cz-eth link) is already declared in stage2/01-sys-tweaks, and
+# iproute2/iputils-ping/getent come with the base system.
+lldpd
+netcat-openbsd
