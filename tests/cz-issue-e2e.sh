@@ -1,5 +1,6 @@
 #!/bin/bash
-# E2E test for cz-issue, which regenerates /etc/issue as a fully bordered box.
+# E2E test for cz-issue, which regenerates the tty1 login banner as a fully
+# bordered box.
 # The point of the box is that the right-hand border stays aligned no matter how
 # long the hostname or DHCP address is, so every case asserts exact character
 # widths rather than just "looks plausible".
@@ -138,6 +139,15 @@ leftover=$(find "$WORK" -maxdepth 1 -name 'issue.*' | wc -l)
 echo "=== file mode ==="
 m=$(stat -c %a "$OUT")
 [ "$m" = 644 ] && ok "banner is mode 0644" || bad "banner mode is $m"
+
+echo "=== the banner lands on a path we own, not a base-files conffile ==="
+# Every case below overrides CZ_ISSUE_OUT, so nothing else here would notice the
+# default path reverting. /etc/issue belongs to base-files: writing the box there
+# makes every base-files upgrade prompt, and taking the maintainer's version
+# replaces it. /etc/cz is ours, and getty@tty1 reaches it with --issue-file.
+def=$(sed -n 's|^OUT="\${CZ_ISSUE_OUT:-\(.*\)}"$|\1|p' "$CZ")
+[ "$def" = "/etc/cz/issue.panel" ] && ok "default output is /etc/cz/issue.panel" \
+    || bad "default output is [$def], expected /etc/cz/issue.panel"
 
 echo "=== always exits 0 (a failed ExecStartPre must not kill the login prompt) ==="
 gen czero-test '192.0.2.235' >/dev/null; rc=$?

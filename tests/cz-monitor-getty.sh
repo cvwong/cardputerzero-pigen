@@ -10,6 +10,10 @@
 # The panel's own banner must not change: it is generated at display time by
 # cz-issue from getty@tty1's ExecStartPre, and restarting that getty to refresh
 # it discards a half-typed username.
+#
+# Both banners have since moved off /etc/issue onto paths we own - /etc/issue is
+# a base-files conffile, and owning it made every base-files upgrade prompt; that
+# property is what tests/cz-banner-conffiles.sh guards.
 # Run: bash tests/cz-monitor-getty.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -17,7 +21,7 @@ FEAT="$HERE/../stage2/06-cpz-features"
 RUN="$FEAT/01-run.sh"
 MON="$FEAT/files/10-cz-monitor.conf"
 PANEL="$FEAT/files/10-cz-issue.conf"
-BANNER="$FEAT/files/issue.cz-monitor"
+BANNER="$FEAT/files/issue.monitor"
 
 fail=0
 ok()  { printf 'PASS: %s\n' "$1"; }
@@ -46,16 +50,16 @@ MONCODE=$(grep -v '^[[:space:]]*#' "$MON")
 PANELCODE=$(grep -v '^[[:space:]]*#' "$PANEL")
 case "$MONCODE" in *--noclear*) bad "--noclear is still there - boxes will keep stacking" ;;
     *) ok "no --noclear, so the screen is cleared" ;; esac
-case "$MONCODE" in *"--issue-file /etc/issue.cz-monitor"*) ok "points at the monitor banner" ;;
+case "$MONCODE" in *"--issue-file /etc/cz/issue.monitor"*) ok "points at the monitor banner" ;;
     *) bad "not using the monitor issue file" ;; esac
-# The panel banner is /etc/issue exactly; matching it would defeat the whole fix.
-case "$MONCODE" in *"--issue-file /etc/issue "*|*"--issue-file /etc/issue") bad "still points at /etc/issue (the panel box)" ;;
-    *) ok "does not fall back to the panel's /etc/issue" ;; esac
+# The panel banner is /etc/cz/issue.panel; matching it would defeat the whole fix.
+case "$MONCODE" in *"--issue-file /etc/cz/issue.panel"*) bad "still points at the panel banner" ;;
+    *) ok "does not fall back to the panel's banner" ;; esac
 grep -qF -- "-o '-- \\\\u'" "$MON" && ok "keeps agetty's -o '-- \\u' username handling" \
     || bad "the -o escaping differs from the panel drop-in"
 
 echo "=== the banner suits an external display ==="
-[ -f "$BANNER" ] && ok "issue.cz-monitor exists" || bad "the banner file is missing"
+[ -f "$BANNER" ] && ok "issue.monitor exists" || bad "the banner file is missing"
 if grep -qE '[╔╗╚╝║═]' "$BANNER"; then
     bad "the monitor banner contains box-drawing characters - that is the panel's 53-column box"
 else
@@ -67,14 +71,14 @@ grep -q 'Alt+p' "$BANNER" && ok "tells the user how to get back to the panel" \
 echo "=== both files are installed where the unit expects them ==="
 grep -qF '"${ROOTFS_DIR}/etc/systemd/system/getty@tty2.service.d/10-cz-monitor.conf"' "$RUN" \
     && ok "drop-in installed to getty@tty2.service.d" || bad "drop-in is never installed"
-grep -qF '"${ROOTFS_DIR}/etc/issue.cz-monitor"' "$RUN" \
+grep -qF '"${ROOTFS_DIR}/etc/cz/issue.monitor"' "$RUN" \
     && ok "banner installed to the path the drop-in references" \
-    || bad "banner is not installed to /etc/issue.cz-monitor"
+    || bad "banner is not installed to /etc/cz/issue.monitor"
 
 echo "=== the panel's own banner is untouched ==="
 grep -q '^ExecStartPre=-/usr/local/sbin/cz-issue$' "$PANEL" \
     && ok "tty1 still regenerates its banner at display time" || bad "tty1's ExecStartPre was disturbed"
-grep -q -- '--issue-file /etc/issue ' "$PANEL" && ok "tty1 still uses /etc/issue" \
+grep -q -- '--issue-file /etc/cz/issue.panel ' "$PANEL" && ok "tty1 still uses its own banner file" \
     || bad "tty1's issue file changed"
 case "$PANELCODE" in *--noclear*) bad "noclear crept into the panel drop-in" ;;
     *) ok "panel drop-in has no --noclear" ;; esac

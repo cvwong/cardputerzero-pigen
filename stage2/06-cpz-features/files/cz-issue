@@ -1,9 +1,10 @@
 #!/bin/bash
-# cz-issue — regenerate /etc/issue as a fully bordered 53-column box for the
-# tty1 login banner.
+# cz-issue — regenerate the tty1 login banner as a fully bordered 53-column box.
 #
 # Run from getty@tty1's ExecStartPre, i.e. immediately before agetty prints the
-# banner. It has to be generated rather than static: the hostname is changeable
+# banner. agetty is pointed at this file with --issue-file rather than writing
+# /etc/issue: that path is a base-files conffile, so owning it would make every
+# base-files upgrade ask whether to keep ours or take Debian's. It has to be generated rather than static: the hostname is changeable
 # with cz-hostname and the address is DHCP-assigned, so a fixed file cannot keep
 # the right-hand border aligned behind variable-width values -- and agetty's own
 # \n / \4 escapes are substituted after the file is read, leaving no way to pad.
@@ -18,7 +19,7 @@
 # The 53-column width must stay in sync with cz-theme.sh's box.
 set -u
 
-OUT="${CZ_ISSUE_OUT:-/etc/issue}"
+OUT="${CZ_ISSUE_OUT:-/etc/cz/issue.panel}"
 WIDTH="${CZ_ISSUE_WIDTH:-53}"
 INNER=$(( WIDTH - 2 ))
 

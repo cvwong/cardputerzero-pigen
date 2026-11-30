@@ -11,21 +11,50 @@ touch "${ROOTFS_DIR}/etc/cloud/cloud-init.disabled"
 install -D -m 0644 files/10-cz-issue.conf \
   "${ROOTFS_DIR}/etc/systemd/system/getty@tty1.service.d/10-cz-issue.conf"
 # The monitor console gets its own banner and a cleared screen. Without this it
-# inherits /etc/issue - the panel's 53-column box - and --noclear stacks a copy
-# of it on every getty start.
+# inherits agetty's default issue file, and --noclear stacks a copy of it on
+# every getty start.
 install -D -m 0644 files/10-cz-monitor.conf \
   "${ROOTFS_DIR}/etc/systemd/system/getty@tty2.service.d/10-cz-monitor.conf"
-install -D -m 0644 files/issue.cz-monitor "${ROOTFS_DIR}/etc/issue.cz-monitor"
-# Regenerates /etc/issue as a bordered box before each login prompt. The static
-# files/issue.cz installed below is the fallback, visible only if this fails.
-# There is deliberately no NetworkManager hook to repaint the banner once DHCP
-# completes: getty starts ~17s before the lease arrives, and restarting it to
+# All three banners live under /etc/cz, a directory no package owns. /etc/issue
+# and /etc/issue.net are base-files conffiles: writing ours into them made every
+# base-files upgrade ask "What would you like to do about /etc/issue?", and
+# taking the maintainer's version replaced the panel box and dropped the SSH
+# banner. agetty accepts --issue-file and sshd accepts Banner <path>, so Debian's
+# own copies stay exactly as shipped and can never prompt about them.
+install -D -m 0644 files/issue.monitor "${ROOTFS_DIR}/etc/cz/issue.monitor"
+install -D -m 0644 files/issue.ssh     "${ROOTFS_DIR}/etc/cz/issue.ssh"
+install -D -m 0644 files/99-cz-banner.conf \
+  "${ROOTFS_DIR}/etc/ssh/sshd_config.d/99-cz-banner.conf"
+# Earlier builds sed-ed `Banner /etc/issue.net` into the packaged sshd_config.
+# No package owns that file, so the line would linger in a cached rootfs forever;
+# drop it now that the drop-in above carries the banner.
+if [ -f "${ROOTFS_DIR}/etc/ssh/sshd_config" ]; then
+    sed -i '/^Banner[[:space:]]/d' "${ROOTFS_DIR}/etc/ssh/sshd_config"
+fi
+# Regenerates the panel banner as a bordered box before each login prompt. The
+# static files/issue.panel installed below is the fallback, visible only if this
+# fails. There is deliberately no NetworkManager hook to repaint the banner once
+# DHCP completes: getty starts ~17s before the lease arrives, and restarting it to
 # refresh the box clears the screen and discards a half-typed username.
 install -D -m 0755 files/cz-issue "${ROOTFS_DIR}/usr/local/sbin/cz-issue"
 install -D -m 0644 files/cz-motd.sh "${ROOTFS_DIR}/etc/profile.d/cz-motd.sh"
-install -D -m 0644 files/issue.net "${ROOTFS_DIR}/etc/issue.net"
 install -D -m 0644 files/motd      "${ROOTFS_DIR}/etc/motd"
-sed -i 's|^#\?Banner.*|Banner /etc/issue.net|' "${ROOTFS_DIR}/etc/ssh/sshd_config"
+# Cache hygiene: a rootfs left over from an earlier build still carries the
+# banners this script used to write into base-files' conffiles, so the upgrade
+# prompt would outlive the change above. Deleting them is not enough - dpkg also
+# prompts about a conffile the admin deleted - so put Debian's own copies back
+# using dpkg's confmiss force, documented as "always install missing config
+# files". Guarded on the content we used to write, so a pristine rootfs never
+# needs the network.
+if grep -q 'C A R D P U T E R' "${ROOTFS_DIR}/etc/issue" 2>/dev/null \
+   || grep -q 'CardputerZero' "${ROOTFS_DIR}/etc/issue.net" 2>/dev/null; then
+    rm -f "${ROOTFS_DIR}/etc/issue" "${ROOTFS_DIR}/etc/issue.net"
+    on_chroot << 'CHROOT'
+apt-get install -y --reinstall -o Dpkg::Options::="--force-confmiss" base-files
+CHROOT
+fi
+# Retired monitor banner path, from before the banners moved under /etc/cz.
+rm -f "${ROOTFS_DIR}/etc/issue.cz-monitor"
 if [ -d "${ROOTFS_DIR}/etc/update-motd.d" ]; then
     chmod -x "${ROOTFS_DIR}"/etc/update-motd.d/* 2>/dev/null || true
 fi
@@ -37,7 +66,7 @@ install -D -m 0644 files/cz-keymap.service "${ROOTFS_DIR}/etc/systemd/system/cz-
 on_chroot << 'CHROOT'
 systemctl enable cz-keymap.service
 CHROOT
-install -D -m 0644 files/issue.cz "${ROOTFS_DIR}/etc/issue"
+install -D -m 0644 files/issue.panel "${ROOTFS_DIR}/etc/cz/issue.panel"
 install -D -m 0644 files/asound.conf "${ROOTFS_DIR}/etc/asound.conf"
 # Shared 53x14 theme (palette, box drawing, hdr/row helpers) sourced by both
 # cz-menu-theme, cz-record and cz-files, so it must be in place before they run.
