@@ -31,12 +31,32 @@ apt-get install -y --no-install-recommends \
 # Re-hold kernel packages to prevent accidental upgrades
 apt-mark hold linux-base-rpi-v8 linux-image-rpi-v8 || true
 
-# Always build the latest driver from the main branch.
+# Pinned, not "latest main". Everything the panel, keypad, audio, IMU and battery
+# need is compiled from this tree and its overlays land in /boot/firmware, so a
+# silent upstream push changes what every later build ships, with nothing in the
+# build output to show it. a3fd3e83 is main as of the 2026-11-30 image, which
+# boots on real hardware; moving the pin should be its own deliberate commit.
+# A shallow fetch-by-SHA downloads about what `clone --depth=1` did. If the commit
+# ever becomes unreachable upstream (a force-push), this fails the build rather
+# than quietly compiling something else - which is the point.
+DTOVERLAYS_COMMIT=a3fd3e83c0247e16e194e7e40f7fc1f5be933dd4
 rm -rf /tmp/dtoverlays
-git clone --depth=1 https://github.com/m5stack/m5stack-linux-dtoverlays.git \
-    /tmp/dtoverlays
+git init -q /tmp/dtoverlays
+git -C /tmp/dtoverlays remote add origin \
+    https://github.com/m5stack/m5stack-linux-dtoverlays.git
+git -C /tmp/dtoverlays fetch --depth=1 origin "$DTOVERLAYS_COMMIT"
+# A named branch rather than a bare FETCH_HEAD, matching what `git clone` left
+# behind. Nothing in the Makefiles reads git state today, but a detached HEAD is
+# one upstream change away from breaking a `git describe` or `symbolic-ref`.
+git -C /tmp/dtoverlays checkout -q -b dtoverlays-pinned FETCH_HEAD
+# Recorded so a fielded card says which driver source it was built from, and
+# checked so the pin cannot be silently ineffectual.
 git -C /tmp/dtoverlays rev-parse HEAD \
     > /etc/cardputerzero-dtoverlays.commit
+if [ "$(cat /etc/cardputerzero-dtoverlays.commit)" != "$DTOVERLAYS_COMMIT" ]; then
+    echo "ERROR: dtoverlays is at $(cat /etc/cardputerzero-dtoverlays.commit), not the pinned $DTOVERLAYS_COMMIT"
+    exit 1
+fi
 
 KVER=$(ls /lib/modules/ | grep rpi-v8 | head -1)
 export KERNELDIR="/lib/modules/${KVER}/build"
