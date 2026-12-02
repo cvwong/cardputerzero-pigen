@@ -4,7 +4,7 @@
 # before switch_root, so 02-run.sh drops the token and this script grows the
 # root filesystem from a first-boot service instead.
 #
-# Three traps, all of which were hit on real hardware:
+# Four traps, all of which were hit on real hardware:
 #   1. parted prompts "Partition ... is being used" when root is mounted and,
 #      with no tty under systemd, exits 1 - the 2026-11-26 22:03 failure. Hence
 #      growpart, and an assertion that parted is never invoked.
@@ -15,6 +15,12 @@
 #      partition end exactly at disk_size-1 - as the first version did - turned
 #      that into a hard failure on the 2026-11-26 23:08 boot and left a 28.6G
 #      partition holding a 2.6G filesystem at 93% full.
+#   4. The re-read trap 2 demands is whole-disk, so it deactivates EVERY
+#      partition's .device unit - and run inside sysinit it races the fstab
+#      mounts. On the 2026-11-30 first boot that cost boot-firmware.mount its
+#      device, failed local-fs.target and dropped the card into emergency mode
+#      with a locked root, so sulogin could not offer a shell. Hence
+#      After=local-fs.target, asserted below.
 # Run: bash tests/cz-resize-root.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -233,6 +239,29 @@ EXEC=$(sed -n 's|^ExecStart=\(.*\)$|\1|p' "$UNIT")
 grep -qF "\"\${ROOTFS_DIR}${EXEC}\"" "$INSTALL" \
     && ok "installed where the unit expects ($EXEC)" \
     || bad "ExecStart $EXEC is not installed by 01-run.sh"
+
+echo "=== the partition re-read must not race the fstab mounts ==="
+# Trap 4. The re-read is whole-disk, so it deactivates the boot partition's
+# .device unit too; inside sysinit that races boot-firmware.mount and the first
+# boot lands in emergency mode. After=local-fs.target is the whole fix.
+AFTER=$(sed -n 's|^After=\(.*\)$|\1|p' "$UNIT")
+case " $AFTER " in *" local-fs.target "*) ok "ordered after local-fs.target: After=$AFTER" ;;
+    *) bad "no After=local-fs.target - the re-read races boot-firmware.mount into emergency mode" ;; esac
+case " $AFTER " in *" systemd-remount-fs.service "*) ok "still after systemd-remount-fs.service (root must be rw)" ;;
+    *) bad "lost the systemd-remount-fs.service ordering" ;; esac
+grep -q '^DefaultDependencies=no$' "$UNIT" \
+    && ok "DefaultDependencies=no kept - the default After=sysinit.target would cycle with WantedBy=sysinit.target" \
+    || bad "DefaultDependencies changed; with WantedBy=sysinit.target the default After=sysinit.target is an ordering cycle"
+grep -q '^WantedBy=sysinit.target$' "$UNIT" && ok "still WantedBy=sysinit.target" \
+    || bad "WantedBy changed - the ordering above was reasoned against sysinit"
+# Pin the mechanism the ordering guards: a whole-DISK re-read, not a per-partition
+# one. Match the partx form exactly - an alternation that also accepted the
+# partprobe fallback on the same line let a mutation to "$ROOT_DEV" through. If
+# this ever becomes per-partition, re-derive whether the ordering is still the
+# right guard rather than assuming it.
+grep -qF 'partx --update "$ROOT_DISK"' "$CZ" \
+    && ok "resize-root re-reads the whole disk, which is why the ordering is required" \
+    || bad "the whole-disk partx re-read changed - re-check that After=local-fs.target is still the right guard"
 
 echo "=== growpart is a declared dependency, not a transitive accident ==="
 grep -q '^cloud-guest-utils$' "$HERE/../stage2/05-cardputerzero/00-packages" \
