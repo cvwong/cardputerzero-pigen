@@ -40,6 +40,7 @@ SYSFS="${CZ_PANEL_SYSFS:-/sys/class/graphics}"
 BL="${CZ_PANEL_BACKLIGHT:-/sys/class/backlight/backlight}"
 JOURNALCTL="${CZ_PANEL_JOURNALCTL:-journalctl}"
 DATE="${CZ_PANEL_DATE:-date}"
+UPTIME_FILE="${CZ_PANEL_UPTIME_FILE:-/proc/uptime}"
 SETTLE="${CZ_PANEL_BLANK_SETTLE:-0.4}"
 
 log() { echo "panel-reinit: $*"; }
@@ -58,18 +59,31 @@ panel_fb() {
     return 1
 }
 
-# Seconds the device was off, or empty when that cannot be determined. The
-# previous boot's last realtime stamp was written late in that boot, after the
+# Seconds the device was off, or empty when that cannot be determined.
+#
+# Measured from THIS BOOT'S START, not from "now". The service normally runs early
+# in boot, but computing from `date +%s` makes the answer depend on when the script
+# happens to run: ten minutes into a boot it reports a ten-minute "power off" and
+# cycles the panel on every manual invocation. Boot start is now minus
+# /proc/uptime.
+#
+# The previous boot's last realtime stamp was written late in that boot, after the
 # clock had synced, so it is the most accurate record of when the device was last
-# alive; `date` now is read before any further adjustment matters, since the
-# threshold is minutes and the distinction we need is seconds-versus-hours.
+# alive. journalctl -o short-unix prints it WITH FRACTIONAL SECONDS - observed as
+# "1796304807.948585 host kernel: ..." on systemd 257 - which bash arithmetic
+# cannot take and which a plain ^[0-9]+$ match silently rejects, so match the
+# fraction and strip it. Getting this wrong is invisible: prev comes back empty,
+# the bias-toward-acting branch fires, and the panel blinks on every boot.
 off_seconds() {
-    local prev now
+    local prev now up boot
     prev=$("$JOURNALCTL" -b -1 -n 1 -o short-unix --no-pager 2>/dev/null \
-           | awk 'NF && $1 ~ /^[0-9]+$/ {print $1}' | tail -1)
+           | awk 'NF && $1 ~ /^[0-9]+(\.[0-9]+)?$/ {print $1}' | tail -1)
+    prev=${prev%%.*}
     now=$("$DATE" +%s 2>/dev/null)
-    [ -n "$prev" ] && [ -n "$now" ] || { echo ""; return 0; }
-    echo $(( now - prev ))
+    up=$(cut -d. -f1 "$UPTIME_FILE" 2>/dev/null)
+    [ -n "$prev" ] && [ -n "$now" ] && [ -n "$up" ] || { echo ""; return 0; }
+    boot=$(( now - up ))
+    echo $(( boot - prev ))
 }
 
 gap=$(off_seconds)

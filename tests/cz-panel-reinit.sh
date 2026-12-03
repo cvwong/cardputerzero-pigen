@@ -10,7 +10,15 @@
 #
 # So the decision table is tested directly through the seams, with python3 mocked
 # to record the ioctls actually requested (as cz-splash-unblank-e2e.sh does) and
-# journalctl/date mocked to place the boot at a chosen distance from the last one.
+# journalctl/date/uptime mocked to place the boot at a chosen distance from the
+# last one.
+#
+# THE MOCKS MUST REPRODUCE REAL OUTPUT FORMAT, not an idealised one. The first
+# version of this test had journalctl print an integer timestamp and every
+# assertion passed, while the real `journalctl -o short-unix` on systemd 257
+# prints "1796304807.948585" - the script's ^[0-9]+$ match rejected it, prev came
+# back empty, the bias-toward-acting branch fired, and the panel blinked on every
+# boot. Only running it on the device exposed that.
 # Run: bash tests/cz-panel-reinit.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -22,12 +30,12 @@ INSTALL="$ROOT/stage2/05-cardputerzero/01-run.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 MOCK="$WORK/bin"; mkdir -p "$MOCK"
-SYS="$WORK/sys"; BLD="$WORK/backlight"
+SYS="$WORK/sys"; BLD="$WORK/backlight"; UPT="$WORK/uptime"
 export CZ_TEST_CALLS="$WORK/calls.log"
 
-# cz-camera/panel-reinit invoke python3 as `python3 - <fb> <settle>` with the
-# program on stdin, so the ioctl constants are in the PROGRAM, not the args.
-# Record both: the fb argument, and the ioctl sequence read off stdin.
+# cz-panel-reinit invokes python3 as `python3 - <fb> <settle>` with the program on
+# stdin, so the ioctl constants are in the PROGRAM, not the args. Record both: the
+# fb argument, and the ioctl sequence read off stdin.
 cat > "$MOCK/python3" <<'EOF'
 #!/bin/bash
 prog=$(cat)
@@ -35,10 +43,11 @@ printf 'PYCALL fb=%s settle=%s\n' "$2" "$3" >> "$CZ_TEST_CALLS"
 printf '%s\n' "$prog" | grep -oE 'ioctl\(fd, 0x4611, [0-9]+\)' >> "$CZ_TEST_CALLS"
 exit "${CZ_TEST_PY_RC:-0}"
 EOF
-# The previous boot's last realtime stamp; empty means "no previous boot".
+# Real `journalctl -b -1 -n 1 -o short-unix` output: fractional seconds, then host,
+# unit and message. The fraction is the point - see the header.
 cat > "$MOCK/journalctl" <<'EOF'
 #!/bin/bash
-[ -n "${CZ_TEST_PREV:-}" ] && echo "${CZ_TEST_PREV} czero-test kernel: last line of the previous boot"
+[ -n "${CZ_TEST_PREV:-}" ] && echo "${CZ_TEST_PREV}.948585 czero-test kernel: powerfail-suo powerfail: set backlight brightness to 0"
 exit 0
 EOF
 cat > "$MOCK/zeddate" <<'EOF'
@@ -47,8 +56,8 @@ echo "${CZ_TEST_NOW:-0}"
 EOF
 chmod +x "$MOCK"/*
 # Without this the script finds the REAL python3 and issues real FBIOBLANK ioctls
-# against the host's own /dev/fb0 - which blanks the workstation's display, and
-# leaves the mock's call log empty so every assertion about the cycle fails.
+# against the host's own /dev/fb0 - which blanks the workstation's display, while
+# every cycle assertion fails with an empty call log.
 export PATH="$MOCK:$PATH"
 
 fail=0
@@ -60,12 +69,15 @@ sys_reset() { rm -rf "$SYS"; mkdir -p "$SYS"; }
 mkfb() { mkdir -p "$SYS/$1"; printf '%s' "$2" > "$SYS/$1/virtual_size"; printf '%s' "${3:-0}" > "$SYS/$1/blank"; }
 bl_reset() { rm -rf "$BLD"; mkdir -p "$BLD"
              printf '100' > "$BLD/max_brightness"; printf '0' > "$BLD/brightness"; printf '0' > "$BLD/bl_power"; }
-# run <prev-stamp> <now-stamp> [threshold]
+# run <prev-stamp> <now-stamp> [threshold] [uptime-secs]
+# uptime defaults to 30s: the service runs early in boot, before getty@tty1.
 run() {
     : > "$CZ_TEST_CALLS"; bl_reset
+    printf '%s.12 1796300000.00\n' "${4:-30}" > "$UPT"
     CZ_TEST_PREV="$1" CZ_TEST_NOW="$2" \
     CZ_PANEL_SYSFS="$SYS" CZ_PANEL_BACKLIGHT="$BLD" \
     CZ_PANEL_JOURNALCTL="$MOCK/journalctl" CZ_PANEL_DATE="$MOCK/zeddate" \
+    CZ_PANEL_UPTIME_FILE="$UPT" \
     CZ_PANEL_COLD_SECONDS="${3:-600}" CZ_PANEL_BLANK_SETTLE=0.4 \
     bash "$SCRIPT" 2>&1
 }
@@ -75,9 +87,11 @@ sys_reset; mkfb fb0 '320,170'
 
 echo "=== off long enough -> cycle the panel ==="
 out=$(run $((NOW - 3600)) "$NOW")
-cycled && ok "cycles after a 3600s power-off" || bad "did not cycle after a long power-off: $out"
+cycled && ok "cycles after a long power-off" || bad "did not cycle after a long power-off: $out"
 case "$out" in *"past the 600s threshold"*) ok "logs the decision and the measured gap" ;;
     *) bad "decision not logged: $out" ;; esac
+case "$out" in *"off for 3570s"*) ok "gap is exact: now(30s uptime) - boot - prev = 3570s" ;;
+    *) bad "gap arithmetic wrong: $out" ;; esac
 case "$(calls)" in *"PYCALL fb=/dev/fb0"*) ok "cycles the resolved panel device" ;;
     *) bad "wrong device: $(calls | grep PYCALL)" ;; esac
 # Order matters: powerdown first, then unblank. Reversed would leave the panel off.
@@ -89,20 +103,40 @@ seq=$(calls | grep -oE '0x4611, [04]' | tr '\n' ' ')
 case "$out" in *"panel-reinit:"*"post-state:"*) ok "logs the post-state for the next diagnosis" ;;
     *) bad "no post-state logged: $out" ;; esac
 
+echo "=== the fractional timestamp is parsed (regression) ==="
+# With the fraction rejected, prev is empty and the bias branch cycles even for a
+# two-second power-off. Assert the number, not just the decision.
+out=$(run $((NOW - 100)) "$NOW" 600 30)
+# gap = (now - uptime) - prev = (NOW-30) - (NOW-100) = 70
+case "$out" in *"off for 70s"*) ok "fractional stamp parsed: gap = 70s" ;;
+    *) bad "fractional stamp not parsed - the gap was not computed: $out" ;; esac
+cycled && bad "cycled after only 70s off - the fractional stamp was rejected" \
+       || ok "correctly skips a 70s power-off"
+
+echo "=== the gap is boot-relative, not wall-clock (regression) ==="
+# Same 30s power-off, but the script runs two hours into the current boot. Off a
+# wall clock this reads as a 7230s gap and cycles; measured from boot start it is
+# still 30s and must skip. This is what made a manual run blink the panel.
+out=$(run $((NOW - 7230)) "$NOW" 600 7200)
+case "$out" in *"off for 30s"*) ok "boot-relative gap is 30s even 2h into the boot" ;;
+    *) bad "gap is not boot-relative: $out" ;; esac
+cycled && bad "used the wall clock - a long-running boot always looks cold" \
+       || ok "does not cycle when the boot itself is old but the power-off was short"
+
 echo "=== off only briefly -> leave the panel alone ==="
-out=$(run $((NOW - 60)) "$NOW")
+out=$(run $((NOW - 60)) "$NOW" 600 0)
 cycled && bad "cycled after only 60s off - every quick reboot would blink: $out" \
        || ok "does not cycle after a 60s power-off"
 case "$out" in *"within the 600s threshold"*) ok "logs that it skipped, and why" ;;
     *) bad "skip not logged: $out" ;; esac
 
 echo "=== the threshold boundary is inclusive ==="
-out=$(run $((NOW - 600)) "$NOW"); cycled && bad "cycled at exactly the threshold" || ok "gap == threshold skips (<=)"
-out=$(run $((NOW - 601)) "$NOW"); cycled || bad "did not cycle one second past the threshold"
+out=$(run $((NOW - 600)) "$NOW" 600 0); cycled && bad "cycled at exactly the threshold" || ok "gap == threshold skips (<=)"
+out=$(run $((NOW - 601)) "$NOW" 600 0); cycled || bad "did not cycle one second past the threshold"
 cycled && ok "gap == threshold+1 cycles"
 
 echo "=== the threshold is configurable ==="
-out=$(run $((NOW - 120)) "$NOW" 60)
+out=$(run $((NOW - 120)) "$NOW" 60 0)
 cycled && ok "a 60s threshold makes a 120s gap cold" || bad "CZ_PANEL_COLD_SECONDS ignored"
 
 echo "=== bias toward acting when the gap cannot be trusted ==="
@@ -114,6 +148,14 @@ case "$out" in *"no previous boot readable"*) ok "says why" ;; *) bad "reason no
 out=$(run $((NOW + 5000)) "$NOW")
 cycled && ok "cycles on a negative gap (clock moved backwards)" || bad "skipped on an implausible gap: $out"
 case "$out" in *"implausible"*) ok "says why" ;; *) bad "implausible gap not logged: $out" ;; esac
+# No readable uptime: cannot compute a boot-relative gap at all. Invoked directly
+# rather than through run(), which always writes a valid uptime file.
+: > "$CZ_TEST_CALLS"; bl_reset
+out=$(CZ_TEST_PREV=$((NOW - 3600)) CZ_TEST_NOW="$NOW" \
+      CZ_PANEL_SYSFS="$SYS" CZ_PANEL_BACKLIGHT="$BLD" \
+      CZ_PANEL_JOURNALCTL="$MOCK/journalctl" CZ_PANEL_DATE="$MOCK/zeddate" \
+      CZ_PANEL_UPTIME_FILE="$WORK/nonexistent" bash "$SCRIPT" 2>&1)
+cycled && ok "cycles when /proc/uptime cannot be read" || bad "skipped with no readable uptime: $out"
 
 echo "=== the panel is resolved by size, never by index ==="
 # The index is not stable across boots: fb0 has been both panel-mipi-dbid and
