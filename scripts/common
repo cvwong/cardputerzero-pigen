@@ -104,7 +104,19 @@ on_chroot() {
 		mount -t tmpfs  tmpfs "${ROOTFS_DIR}/tmp"
 	fi
 
-	capsh $CAPSH_ARG "--chroot=${ROOTFS_DIR}/" -- -e "$@"
+	# capsh passes the host environment straight through, and stage2/07-trim
+	# leaves the image with only the configured locale (en_US) plus C.UTF-8. A
+	# host LANG the image does not have - en_GB.UTF-8 on the build workstation -
+	# makes every perl run in the chroot print "Setting locale failed ...
+	# Falling back to the standard locale ("C")", which update-initramfs in
+	# export-image/05-finalise did on every build. Pin a locale the trimmed image
+	# always has, here at the chroot boundary rather than exported from build.sh,
+	# so host-side tools keep the user's own locale. C.UTF-8 rather than plain C,
+	# so UTF-8 semantics survive for the scripts that run in here.
+	# Verified against the built rootfs: LANG=en_GB.UTF-8 alone reproduces the
+	# warning with LC_ALL empty inside the chroot; this prefix silences it and
+	# arrives inside as LC_ALL=C.UTF-8.
+	LC_ALL=C.UTF-8 capsh $CAPSH_ARG "--chroot=${ROOTFS_DIR}/" -- -e "$@"
 }
 export -f on_chroot
 
