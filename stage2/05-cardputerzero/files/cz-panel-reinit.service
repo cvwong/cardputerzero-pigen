@@ -1,0 +1,29 @@
+[Unit]
+Description=Re-send the CardputerZero panel init sequence after a long power-off
+# Ordered after lcd-console and cz-splash so the panel framebuffer exists, the
+# console is mapped onto it, and cz-splash has already handed the console back -
+# the framebuffer at this point holds an empty text console, so the cycle blinks
+# nothing the user was reading. It runs before getty@tty1 so the login banner is
+# drawn after the panel is known good, rather than being blinked away.
+#
+# Deliberately NOT in sysinit.target: on a cold boot the panel is not ready that
+# early, which is exactly why the init sequence sent at probe time does not take
+# and this unit has to exist. See the script header for the measured evidence.
+After=lcd-console.service cz-splash.service systemd-timesyncd.service
+Before=getty@tty1.service
+ConditionPathExists=/sys/class/graphics
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/cardputerzero/panel-reinit
+RemainAfterExit=yes
+# Bounded so a hung journalctl or ioctl can never hold the login prompt hostage.
+TimeoutStartSec=30
+# The defect this guards against was invisible for weeks precisely because nothing
+# in the display path reported its own state, so both the decision and the outcome
+# go to the journal.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

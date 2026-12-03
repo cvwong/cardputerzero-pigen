@@ -85,6 +85,14 @@ install -D -m 0755 files/cz-font "${ROOTFS_DIR}/usr/local/bin/cz-font"
 # the root partition and filesystem from userspace on first boot instead.
 install -D -m 0755 files/resize-root "${ROOTFS_DIR}/usr/lib/cardputerzero/resize-root"
 install -D -m 0644 files/cardputerzero-resize.service "${ROOTFS_DIR}/etc/systemd/system/cardputerzero-resize.service"
+# The panel can come up completely dark on the first power-on after a long
+# power-off, with every software indicator reading healthy and nothing in the
+# journal to distinguish it from a good boot. panel-reinit re-sends the panel's
+# init sequence with an FBIOBLANK cycle, but only when the measured off period
+# makes that plausible - see its header for the measurement that decided this.
+install -D -m 0755 files/panel-reinit "${ROOTFS_DIR}/usr/lib/cardputerzero/panel-reinit"
+install -D -m 0644 files/cz-panel-reinit.service "${ROOTFS_DIR}/etc/systemd/system/cz-panel-reinit.service"
 on_chroot << 'CHROOT'
 systemctl enable cardputerzero-resize.service
+systemctl enable cz-panel-reinit.service
 CHROOT

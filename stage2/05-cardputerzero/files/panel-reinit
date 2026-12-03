@@ -1,0 +1,116 @@
+#!/bin/bash
+# panel-reinit — re-send the panel's init sequence after a long power-off.
+#
+# On the first power-on after the device has been off for a while, the panel can
+# come up completely dark while every software indicator reads healthy:
+# brightness=max, bl_power=0, fb blank=0, the panel's disabled-gpio deasserted,
+# m5ioe1 and panel-mipi-dbi both bound, and a journal indistinguishable from a
+# good boot. The DRM driver believes the panel is enabled; the panel itself never
+# accepted the SPI init sequence, which is sent only ~8-14s into a cold boot.
+#
+# Confirmed live on 2026-12-03. Nothing at sysfs level recovers it: re-asserting
+# brightness does nothing, and cycling bl_power 4->0 does nothing. What works is
+# an FBIOBLANK powerdown/unblank cycle on the panel framebuffer, because that runs
+# the panel's DRM disable then enable path and re-sends the init. Proven rather
+# than assumed - bl_power drops 0->4 during the blank (the panel node carries
+# backlight = <&backlight_pwm>, so disabling the panel takes the backlight with
+# it) and returns to 0 after. Unbinding and rebinding the SPI driver also works
+# but is heavier and needs the same unblank afterwards, since a freshly bound
+# panel fb comes up at blank=4.
+#
+# A dark panel cannot be detected in software. Every sysfs value matches a
+# healthy panel, and the m5ioe1's ADC channels are flat across lit/blanked/relit
+# (ch0 ~2430 battery, ch5 ~3355 the 3.3V reference, ch1-3 noise floor), so there
+# is nothing to poll. The only alternative to cycling blindly is to guess from how
+# long the device was off, which is what this does: the fault follows a long
+# power-off and never a quick one, so measure the gap since the previous boot's
+# last journal entry and cycle only when that gap is long.
+#
+# The guess is biased toward acting. Only a positively measured short gap skips
+# the cycle; a missing previous boot (a fresh flash), a negative gap, or one that
+# cannot be read all cycle anyway - a needless blink is cosmetic, a missed
+# recovery needs a human with an SSH session.
+#
+# Everything is logged: the original defect was invisible precisely because no
+# part of the display path said anything about its own state.
+set -u
+
+THRESHOLD="${CZ_PANEL_COLD_SECONDS:-600}"
+SYSFS="${CZ_PANEL_SYSFS:-/sys/class/graphics}"
+BL="${CZ_PANEL_BACKLIGHT:-/sys/class/backlight/backlight}"
+JOURNALCTL="${CZ_PANEL_JOURNALCTL:-journalctl}"
+DATE="${CZ_PANEL_DATE:-date}"
+SETTLE="${CZ_PANEL_BLANK_SETTLE:-0.4}"
+
+log() { echo "panel-reinit: $*"; }
+
+# The panel fb index is not stable across boots - fb0 has been both
+# panel-mipi-dbid and vc4drmfb, and was seen to swap between two boots. Resolve
+# the panel by its 320x170 size, as cz-splash, cz-standby.sh and lcd-console do.
+panel_fb() {
+    local d
+    for d in "$SYSFS"/fb[0-9]*; do
+        [ -r "$d/virtual_size" ] || continue
+        case "$(cat "$d/virtual_size" 2>/dev/null)" in
+            320,170|170,320) echo "/dev/${d##*/}"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Seconds the device was off, or empty when that cannot be determined. The
+# previous boot's last realtime stamp was written late in that boot, after the
+# clock had synced, so it is the most accurate record of when the device was last
+# alive; `date` now is read before any further adjustment matters, since the
+# threshold is minutes and the distinction we need is seconds-versus-hours.
+off_seconds() {
+    local prev now
+    prev=$("$JOURNALCTL" -b -1 -n 1 -o short-unix --no-pager 2>/dev/null \
+           | awk 'NF && $1 ~ /^[0-9]+$/ {print $1}' | tail -1)
+    now=$("$DATE" +%s 2>/dev/null)
+    [ -n "$prev" ] && [ -n "$now" ] || { echo ""; return 0; }
+    echo $(( now - prev ))
+}
+
+gap=$(off_seconds)
+if [ -z "$gap" ]; then
+    log "no previous boot readable (fresh flash, or the clock cannot be trusted) - treating this as a cold boot"
+elif [ "$gap" -lt 0 ]; then
+    log "implausible off period ${gap}s (clock moved backwards) - treating this as a cold boot"
+elif [ "$gap" -le "$THRESHOLD" ]; then
+    log "off for ${gap}s, within the ${THRESHOLD}s threshold - the panel was warm, nothing to do"
+    exit 0
+else
+    log "off for ${gap}s, past the ${THRESHOLD}s threshold - re-sending the panel init sequence"
+fi
+
+FB=$(panel_fb) || { log "no 320x170 panel framebuffer found - nothing to cycle"; exit 0; }
+
+# FBIOBLANK 4 = FB_BLANK_POWERDOWN, 0 = VESA_NO_BLANKING. bash cannot issue an
+# ioctl, so python3 does, the same call cz-splash and cz-standby.sh make. The
+# framebuffer's contents survive blanking, so whatever was on screen - the splash
+# or the login banner - is still there when the panel comes back.
+if ! python3 - "$FB" "$SETTLE" <<'PY'
+import fcntl, os, sys, time
+fb, settle = sys.argv[1], float(sys.argv[2])
+fd = os.open(fb, os.O_RDWR)
+try:
+    fcntl.ioctl(fd, 0x4611, 4)
+    time.sleep(settle)
+    fcntl.ioctl(fd, 0x4611, 0)
+finally:
+    os.close(fd)
+PY
+then
+    log "the FBIOBLANK cycle on $FB failed - leaving the panel as it is"
+    exit 1
+fi
+
+# The enable path re-asserts the backlight itself, but put brightness back
+# explicitly: it costs nothing and the panel is useless without it.
+if [ -w "$BL/brightness" ] && [ -r "$BL/max_brightness" ]; then
+    cat "$BL/max_brightness" > "$BL/brightness" 2>/dev/null || true
+fi
+
+log "cycled $FB (powerdown then unblank)"
+log "post-state: fb blank=$(cat "$SYSFS/${FB#/dev/}/blank" 2>/dev/null) brightness=$(cat "$BL/brightness" 2>/dev/null) bl_power=$(cat "$BL/bl_power" 2>/dev/null)"
