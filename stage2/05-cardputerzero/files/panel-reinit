@@ -41,8 +41,6 @@ BL="${CZ_PANEL_BACKLIGHT:-/sys/class/backlight/backlight}"
 JOURNALCTL="${CZ_PANEL_JOURNALCTL:-journalctl}"
 DATE="${CZ_PANEL_DATE:-date}"
 UPTIME_FILE="${CZ_PANEL_UPTIME_FILE:-/proc/uptime}"
-SPI_DRIVERS="${CZ_PANEL_SPI_DRIVERS:-/sys/bus/spi/drivers}"
-SPI_DEVICES="${CZ_PANEL_SPI_DEVICES:-/sys/bus/spi/devices}"
 SETTLE="${CZ_PANEL_BLANK_SETTLE:-0.4}"
 
 log() { echo "panel-reinit: $*"; }
@@ -57,33 +55,6 @@ panel_fb() {
         case "$(cat "$d/virtual_size" 2>/dev/null)" in
             320,170|170,320) echo "/dev/${d##*/}"; return 0 ;;
         esac
-    done
-    return 1
-}
-
-# The M5 driver exposes a write-only `reset` attribute on the SPI device which
-# runs panel_mipi_dbi_reinitialize(): the UNCONDITIONAL mipi_dbi_poweron_reset()
-# followed by the whole init blob, with no DRM or fbcon state change. Verified on
-# hardware 2026-12-05 - writing 1 to it on a working panel re-initialised the
-# controller with no visible change whatsoever, where an FBIOBLANK cycle blanks
-# the panel for the whole settle delay.
-#
-# It is also strictly stronger than the cycle: the cycle's enable path calls the
-# CONDITIONAL reset, which skips the init blob entirely when the controller
-# reports itself already on - one of the two candidate causes of the dark boot.
-# This hook always sends it.
-#
-# Resolved through the driver's bound-device symlink rather than a hardcoded
-# spi0.0, for the same reason the panel fb is resolved by size.
-panel_reset_hook() {
-    local d dev
-    for d in "$SPI_DRIVERS"/panel-mipi-dbi-spi/spi*; do
-        [ -e "$d" ] || continue
-        dev="${d##*/}"
-        if [ -w "$SPI_DEVICES/$dev/reset" ]; then
-            echo "$SPI_DEVICES/$dev/reset"
-            return 0
-        fi
     done
     return 1
 }
@@ -127,24 +98,13 @@ else
     log "off for ${gap}s, past the ${THRESHOLD}s threshold - re-sending the panel init sequence"
 fi
 
-HOOK=$(panel_reset_hook) || HOOK=""
-if [ -n "$HOOK" ]; then
-    if echo 1 > "$HOOK" 2>/dev/null; then
-        log "re-initialised the panel via the driver reset hook ($HOOK) - no blanking"
-    else
-        log "the driver reset hook at $HOOK rejected the write - falling back to an FBIOBLANK cycle"
-        HOOK=""
-    fi
-fi
+FB=$(panel_fb) || { log "no 320x170 panel framebuffer found - nothing to cycle"; exit 0; }
 
-if [ -z "$HOOK" ]; then
-    # Fallback for a driver without the hook. It is a vendor addition rather than
-    # upstream, so a future pin bump could drop it. FBIOBLANK 4 =
-    # FB_BLANK_POWERDOWN, 0 = VESA_NO_BLANKING; bash cannot issue an ioctl so
-    # python3 does, the same call cz-splash and cz-standby.sh make. Framebuffer
-    # contents survive blanking, so the login banner is still there afterwards.
-    FB=$(panel_fb) || { log "no 320x170 panel framebuffer found - nothing to cycle"; exit 0; }
-    if ! python3 - "$FB" "$SETTLE" <<'PY'
+# FBIOBLANK 4 = FB_BLANK_POWERDOWN, 0 = VESA_NO_BLANKING. bash cannot issue an
+# ioctl, so python3 does, the same call cz-splash and cz-standby.sh make. The
+# framebuffer's contents survive blanking, so whatever was on screen - the splash
+# or the login banner - is still there when the panel comes back.
+if ! python3 - "$FB" "$SETTLE" <<'PY'
 import fcntl, os, sys, time
 fb, settle = sys.argv[1], float(sys.argv[2])
 fd = os.open(fb, os.O_RDWR)
@@ -155,22 +115,16 @@ try:
 finally:
     os.close(fd)
 PY
-    then
-        log "the FBIOBLANK cycle on $FB failed - leaving the panel as it is"
-        exit 1
-    fi
-    log "cycled $FB (powerdown then unblank)"
+then
+    log "the FBIOBLANK cycle on $FB failed - leaving the panel as it is"
+    exit 1
 fi
 
-# Both paths re-assert the backlight themselves, but put brightness back
+# The enable path re-asserts the backlight itself, but put brightness back
 # explicitly: it costs nothing and the panel is useless without it.
 if [ -w "$BL/brightness" ] && [ -r "$BL/max_brightness" ]; then
     cat "$BL/max_brightness" > "$BL/brightness" 2>/dev/null || true
 fi
 
-PFB=$(panel_fb) || PFB=""
-if [ -n "$PFB" ]; then
-    log "post-state: ${PFB##*/} blank=$(cat "$SYSFS/${PFB#/dev/}/blank" 2>/dev/null) brightness=$(cat "$BL/brightness" 2>/dev/null) bl_power=$(cat "$BL/bl_power" 2>/dev/null)"
-else
-    log "post-state: brightness=$(cat "$BL/brightness" 2>/dev/null) bl_power=$(cat "$BL/bl_power" 2>/dev/null)"
-fi
+log "cycled $FB (powerdown then unblank)"
+log "post-state: fb blank=$(cat "$SYSFS/${FB#/dev/}/blank" 2>/dev/null) brightness=$(cat "$BL/brightness" 2>/dev/null) bl_power=$(cat "$BL/bl_power" 2>/dev/null)"
