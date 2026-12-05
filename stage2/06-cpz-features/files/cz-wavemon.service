@@ -1,0 +1,30 @@
+[Unit]
+Description=wavemon WiFi monitor on the external display (tty2)
+Documentation=man:wavemon(1)
+# The monitor console belongs to getty@tty2 while idle and wavemon needs the
+# terminal to itself. TTYVHangup hangs the getty up; Conflicts stops systemd
+# restarting it underneath us while wavemon holds the tty.
+After=getty@tty2.service
+Conflicts=getty@tty2.service
+
+[Service]
+Type=simple
+# Root because /dev/tty2 is root:tty and the login user is not in the tty group,
+# so the menu cannot write to it directly. wavemon's scan screen (F3) also needs
+# CAP_NET_ADMIN, which the unprivileged info screen does not.
+ExecStart=/usr/local/lib/cz-wavemon-run
+# Put the monitor back the way it was found - login prompt restored, console
+# returned to the panel - so quitting wavemon cannot strand the user on a dead
+# tty2. Runs on clean exit, on stop, and on failure alike.
+ExecStopPost=/usr/local/lib/cz-wavemon-restore
+Restart=no
+TTYPath=/dev/tty2
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+
+# No [Install] section on purpose. This is on-demand only: cz-wifi-monitor starts
+# it from the Network menu. It must never come up at boot and take the monitor
+# console away from the login prompt.

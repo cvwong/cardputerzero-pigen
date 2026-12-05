@@ -1,0 +1,31 @@
+#!/bin/bash
+# cz-wavemon-run — ExecStart for cz-wavemon.service: pick the right radio, then
+# hand the terminal to wavemon.
+#
+# wavemon defaults to the first wireless interface it finds, and this board has
+# two: the internal wlan0 and a USB dongle. NetworkManager was seen holding the
+# association on wlan1 while wlan0 sat disconnected, so the default can pick the
+# dead radio and show nothing useful. Prefer whichever one is actually connected.
+set -u
+
+# Seam for tests/cz-wavemon.sh, which needs to observe the resolved interface
+# without a real radio. Defaults to the packaged binary.
+WAVEMON="${CZ_WAVEMON_BIN:-/usr/bin/wavemon}"
+
+IFACE=$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null \
+        | awk -F: '$2=="wifi" && $3=="connected"{print $1; exit}')
+# Nothing connected - fall back to any wifi device so the user at least sees the
+# radio's state and can tell "no association" apart from "no radio".
+[ -n "$IFACE" ] || IFACE=$(nmcli -t -f DEVICE,TYPE device 2>/dev/null \
+        | awk -F: '$2=="wifi"{print $1; exit}')
+
+if [ -z "$IFACE" ]; then
+    echo "cz-wavemon: no wifi device found"
+    echo "  neither the internal radio nor a USB dongle is present."
+    # Hold the message on screen: this runs on the monitor console, and the unit
+    # would otherwise exit instantly and hand the terminal straight back.
+    sleep 5
+    exit 1
+fi
+
+exec "$WAVEMON" -i "$IFACE"

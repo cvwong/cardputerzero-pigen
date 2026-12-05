@@ -26,3 +26,12 @@ fonts-dejavu-core
 # iproute2/iputils-ping/getent come with the base system.
 lldpd
 netcat-openbsd
+# wavemon backs the Network -> WiFi Monitor entry (cz-wifi-monitor). Declared
+# here rather than relied on transitively for the same reason as netcat-openbsd
+# above: 07-trim runs `apt-get autoremove --purge` three times, and a menu entry
+# whose binary only arrived as somebody else's dependency can be dropped by it.
+# 169 KB installed, and all five of its dependencies (libc6, libncurses6,
+# libnl-3-200, libnl-genl-3-200, libtinfo6) were already present via iw and the
+# ncurses users cmus/newsboat/tmux - `apt-get install -s` on the device reported
+# 1 newly installed, 0 to remove, 0 upgraded.
+wavemon

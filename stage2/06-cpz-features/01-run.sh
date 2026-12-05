@@ -147,6 +147,15 @@ install -D -m 0755 files/cz-news          "${ROOTFS_DIR}/usr/local/bin/cz-news"
 install -D -m 0644 files/newsboat-urls    "${ROOTFS_DIR}/usr/share/cz/newsboat-urls"
 install -D -m 0644 files/newsboat-config  "${ROOTFS_DIR}/usr/share/cz/newsboat-config"
 install -D -m 0755 files/cz-wifi "${ROOTFS_DIR}/usr/local/bin/cz-wifi"
+# WiFi monitor on the external display. The panel is 53 columns wide and
+# wavemon's F1-F10 key bar needs 80+, so it runs on tty2 (320x90) through a unit
+# that owns the terminal; cz-wifi-monitor records the measurement. Deliberately
+# NOT enabled: it has no [Install] section and must stay on-demand, or it would
+# take the monitor console away from the login prompt on every boot.
+install -D -m 0755 files/cz-wifi-monitor    "${ROOTFS_DIR}/usr/local/bin/cz-wifi-monitor"
+install -D -m 0755 files/cz-wavemon-run     "${ROOTFS_DIR}/usr/local/lib/cz-wavemon-run"
+install -D -m 0755 files/cz-wavemon-restore "${ROOTFS_DIR}/usr/local/lib/cz-wavemon-restore"
+install -D -m 0644 files/cz-wavemon.service "${ROOTFS_DIR}/etc/systemd/system/cz-wavemon.service"
 install -D -m 0755 files/cz-eth  "${ROOTFS_DIR}/usr/local/bin/cz-eth"
 install -D -m 0755 files/cz-hostname "${ROOTFS_DIR}/usr/local/bin/cz-hostname"
 install -D -m 0755 files/cz-splash "${ROOTFS_DIR}/usr/local/bin/cz-splash"

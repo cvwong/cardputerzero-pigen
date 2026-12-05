@@ -1,0 +1,27 @@
+#!/bin/bash
+# cz-wifi-monitor — open wavemon on the external display from the Network menu.
+#
+# It runs on tty2 rather than the panel because the panel is 53 columns wide.
+# wavemon still starts there - its geometry check is opt-in via -g and defaults
+# off - but at 53 columns the Info and Network windows are cut off and, worse,
+# the F1-F10 key bar falls off-screen, so there is no way to quit it. Measured on
+# hardware 2026-12-05: tty2 is 320x90 and renders every window plus the key bar.
+#
+# sudo is needed to start the unit because /dev/tty2 is root:tty and the login
+# user is not in the tty group. The menu already prompts for sudo elsewhere (IR
+# capture, save levels), so this is not a new interaction.
+#
+# HDMI HPD never asserts on this board, so a monitor cannot be detected and this
+# cannot refuse when none is attached. If nothing appears, Alt+P returns to the
+# panel; F10 inside wavemon also brings the display back, via the unit's
+# ExecStopPost.
+set -u
+
+if ! sudo systemctl start cz-wavemon.service; then
+    echo "cz-wifi-monitor: could not start cz-wavemon.service" >&2
+    sleep 2
+    exit 1
+fi
+
+# fbcon renders only the foreground VT, so switching is what makes it visible.
+chvt 2

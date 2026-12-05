@@ -1,0 +1,20 @@
+#!/bin/bash
+# cz-wavemon-restore — ExecStopPost for cz-wavemon.service.
+#
+# Runs on clean exit, on stop, and on failure alike, so the monitor is never left
+# holding a dead tty2 with no visible way back.
+#
+# chvt back to the panel first. HDMI HPD never asserts on this board (the
+# connector reads disconnected with a live monitor attached and a 0-byte EDID),
+# so there is no way to know whether a monitor is even plugged in - returning to
+# the panel is the only safe assumption. Alt+P does the same thing from the
+# kernel keymap if the user gets there first.
+chvt 1 2>/dev/null || true
+
+# getty@tty2 was hung up by TTYVHangup and is Conflicts= with the wavemon unit,
+# so systemd does not bring it back on its own.
+systemctl start getty@tty2.service 2>/dev/null || true
+
+# ExecStopPost failure would mark the unit failed and obscure wavemon's own exit
+# status, which is what the user actually wants to see.
+exit 0

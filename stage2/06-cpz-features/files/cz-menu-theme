@@ -256,8 +256,9 @@ m_net() {
 # than both on the main screen because all ten digit keys were already taken.
 m_network() {
     menu NETWORK main \
-      "WiFi"      '!m_net' \
-      "Eth Tool"  '!m_eth'
+      "WiFi"         '!m_net' \
+      "Eth Tool"     '!m_eth' \
+      "WiFi Monitor" 'cz-wifi-monitor'
 }
 
 # Wired diagnostics, a text-mode subset of LAN Devil (MIT). Seven entries, not
