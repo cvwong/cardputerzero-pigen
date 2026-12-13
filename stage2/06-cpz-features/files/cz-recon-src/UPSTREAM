@@ -8,14 +8,37 @@ Version   v1.3.10 ("limited-mode fallback for sandboxed systems,
           ARP-assisted discovery, limited-mode help screen")
 License   MIT, (c) 2026 Nicolás Sánchez Rodríguez (nicsanchezr) — see LICENSE
 
-Files taken verbatim from src/, unmodified:
+Files taken from src/ at that commit (sha256 of the files AS SHIPPED HERE):
 
-  tui.py     e55a31e06717d3dd3d3755349aa360e8f2e5e75673308c387054e35996ac2036
-  recon.py   1421aef206f5eec783c3727779105b46eeae045ef5759b261210a80d111095fa
-  i18n.py    a854d536a6ef9c8418898ed307185df07f836bba2013f63aa73377afdb6e66fa
-  LICENSE    ec48038b855cb32321e1cab2041fb7984717d860640170aedbc96b28e7bafb1b
+  tui.py     e55a31e06717d3dd3d3755349aa360e8f2e5e75673308c387054e35996ac2036  verbatim
+  recon.py   1421aef206f5eec783c3727779105b46eeae045ef5759b261210a80d111095fa  verbatim
+  i18n.py    f3d5370bb5a643aa67782ca99e976b511a4b795d892588ef0c646e28f74d0326  LOCALLY PATCHED
+  LICENSE    ec48038b855cb32321e1cab2041fb7984717d860640170aedbc96b28e7bafb1b  verbatim
 
-(sha256, in the order above)
+i18n.py's upstream blob was a854d536a6ef9c8418898ed307185df07f836bba2013f63aa73377afdb6e66fa.
+
+Local patch to i18n.py
+----------------------
+Three translation keys are rewritten, in both Spanish and English: limited.2,
+limited.8 and limited.9 - the text of the LIMITED MODE notice. Everything else
+in the file is upstream verbatim, and tui.py/recon.py are untouched, so the
+notice is still reached exactly as upstream reaches it (do_limited ->
+t("limited.N")).
+
+Upstream's wording is written for a different OS. It says "This system
+sandboxes apps" and tells the user to turn off Isolation via "Gh0st OS:
+Settings > Apps > CV-Recon > Isolation: off". Neither is true here: this image
+does not sandbox the app, and that settings menu does not exist. Here limited
+mode means nmap's file capabilities are absent - normally because
+`apt upgrade nmap` replaced the binary and dropped them - so the notice now
+says that and gives the command that restores full mode:
+
+    sudo /usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
+
+The patch carries a LOCAL PATCH comment in the file. tests/cz-recon.sh pins the
+patched blob and asserts the Gh0st/sandbox wording is gone and the command is
+present in both languages, so re-vendoring upstream i18n.py cannot silently
+undo it.
 
 Why only these three modules
 ----------------------------

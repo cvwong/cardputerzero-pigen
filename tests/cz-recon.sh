@@ -75,7 +75,10 @@ check_sha() {
 }
 check_sha tui.py   e55a31e06717d3dd3d3755349aa360e8f2e5e75673308c387054e35996ac2036
 check_sha recon.py 1421aef206f5eec783c3727779105b46eeae045ef5759b261210a80d111095fa
-check_sha i18n.py  a854d536a6ef9c8418898ed307185df07f836bba2013f63aa73377afdb6e66fa
+# i18n.py is LOCALLY PATCHED, not upstream verbatim: limited.2/.8/.9 were rewritten
+# for this image (see the patch section below and UPSTREAM). This pin is the
+# patched blob, so it still catches any later accidental edit or re-vendor.
+check_sha i18n.py  f3d5370bb5a643aa67782ca99e976b511a4b795d892588ef0c646e28f74d0326
 check_sha LICENSE  ec48038b855cb32321e1cab2041fb7984717d860640170aedbc96b28e7bafb1b
 grep -qF "$PIN_COMMIT" "$SRC/UPSTREAM" \
     && ok "UPSTREAM records the pinned commit" || bad "UPSTREAM does not name $PIN_COMMIT"
@@ -83,6 +86,36 @@ grep -qF "$PIN_COMMIT" "$SRC/UPSTREAM" \
 grep -q 'MIT License' "$SRC/LICENSE" && ok "LICENSE is the MIT text" || bad "LICENSE is not MIT"
 grep -q 'nicsanchezr' "$SRC/LICENSE" \
     && ok "the upstream copyright holder is credited" || bad "copyright attribution missing"
+
+echo "=== the limited-mode notice is accurate for THIS image ==="
+# Upstream's notice blames an app sandbox and tells the user to turn off
+# "Isolation" in a Gh0st OS settings menu that does not exist here. On this image
+# limited mode means nmap's file capabilities are absent, usually because an
+# nmap upgrade dropped them, and the fix is to re-grant them.
+# Strip comments first: the LOCAL PATCH comment names Gh0st OS to explain what
+# was removed, so a whole-file grep matched the rationale, not the notice.
+grep -vE '^[[:space:]]*#' "$SRC/i18n.py" | grep -q 'Gh0st' \
+    && bad "the notice still points at a Gh0st OS menu that does not exist here" \
+    || ok "no Gh0st OS instructions in the notice"
+# net.isolation is a different, legitimate string about AP client isolation, so
+# check the notice keys specifically rather than the word "isolation" anywhere.
+# -A1 is required: each tuple holds Spanish on the key line and English on the
+# next, so matching only the key line would miss an English-only regression.
+grep -A1 -E '\("limited\.[89]",' "$SRC/i18n.py" | grep -q '[Ii]solation' \
+    && bad "the notice still tells the user to turn off Isolation" \
+    || ok "the notice no longer mentions turning off Isolation"
+grep -vE '^[[:space:]]*#' "$SRC/i18n.py" | grep -q 'This system sandboxes apps' \
+    && bad "the notice still blames a sandbox that is not the reason here" \
+    || ok "the notice no longer blames a sandbox"
+# The actionable fix must be present and complete in BOTH languages (the table
+# holds Spanish then English for each key).
+n=$(grep -c 'setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap' "$SRC/i18n.py")
+[ "$n" -eq 2 ] && ok "the full setcap command appears in both languages" \
+    || bad "expected the command in 2 languages, found $n"
+grep -q 'LOCAL PATCH (CardputerZero)' "$SRC/i18n.py" \
+    && ok "the patch is marked in the source" || bad "the local patch is not marked - it looks like upstream"
+grep -q 'LOCALLY PATCHED\|locally patched\|LOCAL PATCH' "$SRC/UPSTREAM" \
+    && ok "UPSTREAM records that i18n.py is patched" || bad "UPSTREAM still claims i18n.py is verbatim"
 
 echo "=== only the curses front end is shipped ==="
 # gfx.py is the framebuffer/evdev front end. It must not be vendored at all: it

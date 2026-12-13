@@ -263,18 +263,25 @@ _RAW = [
     ("set.limited", "Modo limitado", "Limited mode"),
     ("limited.title", "MODO LIMITADO", "LIMITED MODE"),
     ("limited.1", "// QUE PASA", "// WHAT IS GOING ON"),
-    ("limited.2", "Este sistema aisla las apps (sandbox) y nmap no puede usar raw sockets.",
-     "This system sandboxes apps, so nmap cannot use raw sockets."),
+    # LOCAL PATCH (CardputerZero): limited.2, limited.8 and limited.9 are rewritten
+    # for this image; every other string here is upstream verbatim. Upstream blames
+    # an app sandbox and says to turn off "Isolation" in a Gh0st OS settings menu
+    # that does not exist here. On this image limited mode means nmap's file
+    # capabilities are absent - normally because an nmap upgrade replaced the
+    # binary and dropped them - and the fix is to re-grant them. See UPSTREAM.
+    # Spanish stays ASCII-only, matching the rest of this table.
+    ("limited.2", "nmap no tiene capacidades de raw sockets, asi que escanea en modo limitado.",
+     "nmap has no raw-socket capabilities, so it scans in limited mode."),
     ("limited.3", "// QUE FUNCIONA", "// WHAT WORKS"),
     ("limited.4", "Descubrir hosts (TCP + tabla ARP), puertos, servicios y scripts.",
      "Host discovery (TCP + ARP table), ports, services and scripts."),
     ("limited.5", "// QUE NO FUNCIONA", "// WHAT DOES NOT WORK"),
     ("limited.6", "Detectar SO y escaneos UDP.", "OS detection and UDP scans."),
     ("limited.7", "// COMO ACTIVAR EL MODO COMPLETO", "// HOW TO GET FULL MODE"),
-    ("limited.8", "Gh0st OS: Ajustes > Apps > CV-Recon > Isolation: apagar (pide tu clave). Reinicia la app.",
-     "Gh0st OS: Settings > Apps > CV-Recon > Isolation: off (asks your password). Restart the app."),
-    ("limited.9", "Apagar Isolation quita la proteccion del sandbox: hazlo solo si lo necesitas.",
-     "Turning Isolation off removes the sandbox protection: only do it if you need it."),
+    ("limited.8", "Concedelas: sudo /usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap",
+     "Grant them: sudo /usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap"),
+    ("limited.9", "Actualizar nmap quita esas capacidades; repite el comando para volver al modo completo.",
+     "Upgrading nmap drops those caps; re-run that command to restore full mode."),
     ("limited.full", "Modo completo: nmap usa raw sockets (SYN, SO, ARP, UDP).",
      "Full mode: nmap uses raw sockets (SYN, OS, ARP, UDP)."),
     ("scan.na.title", "NO DISPONIBLE", "NOT AVAILABLE"),
