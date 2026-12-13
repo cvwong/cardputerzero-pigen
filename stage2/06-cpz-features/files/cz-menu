@@ -117,9 +117,8 @@ m_net() {
 # Key 8 on the main screen; both menus must stay in step (see cz-menu-theme).
 m_network() {
     menu NETWORK main \
-      "WiFi"         '!m_net' \
-      "Eth Tool"     '!m_eth' \
-      "WiFi Monitor" 'cz-wifi-monitor'
+      "WiFi"      '!m_net' \
+      "Eth Tool"  '!m_eth'
 }
 
 # Wired diagnostics, a text-mode subset of LAN Devil (MIT). Seven entries: each
