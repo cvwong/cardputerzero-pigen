@@ -162,9 +162,15 @@ grep -qF "$want_link" "$INSTALL" \
 grep -vE '^[[:space:]]*#' "$INSTALL" | grep -qE '(^|[[:space:]])(cp|install)[[:space:]].*nmap' \
     && bad "01-run.sh copies nmap - a copy goes stale across upgrades" \
     || ok "nmap is symlinked, never copied"
-grep -qF '/usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap' "$INSTALL" \
-    && ok "grants exactly the three caps to /usr/bin/nmap" \
+grep -qF '/usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip "${ROOTFS_DIR}/usr/bin/nmap"' "$INSTALL" \
+    && ok "grants exactly the three caps to the rootfs nmap" \
     || bad "the setcap grant is missing or targets something else"
+# Regression guard: inside on_chroot this can NEVER work. build.sh exports
+# CAPSH_ARG=--drop=cap_setfcap, so the chroot cannot grant capabilities and the
+# build dies with "unable to set CAP_SETFCAP effective capability". Hit 2026-12-13.
+awk '/^on_chroot << /{inch=1} /^CHROOT$/{inch=0} inch && /setcap/{f=1} END{exit !f}' "$INSTALL" \
+    && bad "setcap runs inside on_chroot - cap_setfcap is dropped there, the build will fail" \
+    || ok "setcap runs host-side, where cap_setfcap is available"
 # setcap/getcap live in /usr/sbin, which is not always on the chroot PATH.
 grep -qE '^[[:space:]]*setcap ' "$INSTALL" \
     && bad "setcap called without its /usr/sbin path - may not resolve in the chroot" \

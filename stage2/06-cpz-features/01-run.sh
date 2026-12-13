@@ -175,13 +175,20 @@ install -D -m 0644 files/cz-recon-src/LICENSE  "${ROOTFS_DIR}/usr/local/lib/cz-r
 #
 # The caps survive export because export-image/prerun.sh rsyncs with -aHAXx
 # (X = xattrs) and security.capability is an xattr. Absolute paths because
-# setcap/getcap live in /usr/sbin, which is not always on the chroot PATH.
+# setcap/getcap live in /usr/sbin, which is not always on PATH.
 install -d "${ROOTFS_DIR}/usr/lib/cybervaras-recon"
 ln -sfn /usr/bin/nmap "${ROOTFS_DIR}/usr/lib/cybervaras-recon/nmap-cap"
-on_chroot << 'CHROOT'
-/usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
-/usr/sbin/getcap /usr/bin/nmap
-CHROOT
+# HOST-SIDE, deliberately NOT on_chroot. build.sh exports
+# CAPSH_ARG="--drop=cap_setfcap" unless SETFCAP=1, so setcap inside the chroot
+# always fails with "unable to set CAP_SETFCAP effective capability: Operation
+# not permitted" - observed failing the build on 2026-12-13. pi-gen's SETFCAP=1
+# knob would lift the drop, but config is gitignored, so that fix would not
+# travel with the repo, and README warns it enables capabilities for the whole
+# rootfs. File capabilities are an architecture-independent xattr, so the host's
+# setcap writes them onto the arm64 binary directly: build.sh runs as host root
+# (it requires uid 0) and the drop applies only to capsh-wrapped chroot commands.
+/usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip "${ROOTFS_DIR}/usr/bin/nmap"
+/usr/sbin/getcap "${ROOTFS_DIR}/usr/bin/nmap"
 # The wavemon-on-tty2 monitor is retired: a curses app bound to a terminal the
 # menu does not own put all its behaviour in VT/getty plumbing, and it never
 # became reliable. cz-recon replaces it as a plain console child of the menu.
