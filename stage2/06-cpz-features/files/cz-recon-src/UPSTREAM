@@ -1,0 +1,71 @@
+CV-Recon — vendored source provenance
+=====================================
+
+Upstream  https://github.com/nicsanchezr/cyberrecon-cardputerzero
+Commit    6858f5d18216aeb4318646db8019e089ac5ec746
+Date      2026-12-09T01:46:18Z
+Version   v1.3.10 ("limited-mode fallback for sandboxed systems,
+          ARP-assisted discovery, limited-mode help screen")
+License   MIT, (c) 2026 Nicolás Sánchez Rodríguez (nicsanchezr) — see LICENSE
+
+Files taken verbatim from src/, unmodified:
+
+  tui.py     e55a31e06717d3dd3d3755349aa360e8f2e5e75673308c387054e35996ac2036
+  recon.py   1421aef206f5eec783c3727779105b46eeae045ef5759b261210a80d111095fa
+  i18n.py    a854d536a6ef9c8418898ed307185df07f836bba2013f63aa73377afdb6e66fa
+  LICENSE    ec48038b855cb32321e1cab2041fb7984717d860640170aedbc96b28e7bafb1b
+
+(sha256, in the order above)
+
+Why only these three modules
+----------------------------
+Upstream has two front ends. tui.entry() picks between them:
+
+  gfx     draws RGB565 straight to the panel framebuffer with Pillow and
+          reads the keyboard from raw evdev.
+  curses  an ordinary terminal UI.
+
+This image ships the curses front end only, forced by cz-recon. gfx.py is
+therefore not vendored, and neither are its JetBrains Mono fonts, bench.py,
+the .desktop/packaging files or the prebuilt arm64 .deb.
+
+That is deliberate, and it is the same call cz-eth made for LAN Devil: a tool
+launched from the cz menu should be a console program the menu can run as a
+child, not something that takes the display and the keyboard away from it.
+
+The gfx path would have had to solve two problems this image has already been
+bitten by. It opens /dev/input/cardputer-zero-internal without EVIOCGRAB, so
+its key reads would race the menu's own `read -r -n1 -s k`; and it writes the
+panel framebuffer while fbcon still owns the same surface. It also needs
+python3-pil. The curses path needs none of that: the menu blocks on the child,
+so there is exactly one reader of the terminal, and no VT, getty or framebuffer
+handoff exists to get wrong. That is the whole class of bug that made the
+wavemon-on-tty2 monitor unreliable and led to its removal.
+
+Privileges: no setcap, so nmap runs in "limited" mode
+----------------------------------------------------
+Upstream's packaging/postinst copies nmap to
+/usr/lib/cybervaras-recon/nmap-cap and grants it
+cap_net_raw,cap_net_admin,cap_net_bind_service. This image does NOT do that.
+
+recon.nmap_base() already falls back to plain `nmap` on PATH when that copy is
+absent, and nmap_mode() then reports "limited", which the UI states on screen.
+Limited mode discovers hosts with TCP probes to common ports plus the kernel
+ARP table instead of ARP/SYN scans. What is lost: SYN scan, OS detection and
+ARP discovery. What is kept: host discovery, port scanning, service/version
+detection and every NSE finding.
+
+Skipping the capability copy is worth that trade. It keeps a privileged binary
+out of the image, and it avoids a maintenance trap upstream documents itself:
+the copy is a *copy*, so `apt upgrade nmap` does not refresh it and the README
+asks for `apt install --reinstall` after every nmap upgrade. A stale
+capability-bearing binary that silently misses security updates is exactly what
+this image's kernel-pin and apt work tries to avoid.
+
+CYBERRECON_NMAP overrides the nmap command if a privileged scan is ever wanted.
+
+Scope
+-----
+Upstream keeps an authorised-network list and asks for explicit confirmation
+before scanning a network it has not seen. That guard is left intact. Scan only
+networks you own or are authorised to test.

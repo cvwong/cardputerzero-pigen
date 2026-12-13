@@ -148,6 +148,29 @@ install -D -m 0644 files/newsboat-urls    "${ROOTFS_DIR}/usr/share/cz/newsboat-u
 install -D -m 0644 files/newsboat-config  "${ROOTFS_DIR}/usr/share/cz/newsboat-config"
 install -D -m 0755 files/cz-wifi "${ROOTFS_DIR}/usr/local/bin/cz-wifi"
 install -D -m 0755 files/cz-eth  "${ROOTFS_DIR}/usr/local/bin/cz-eth"
+# CV-Recon's vendored modules. 0644, not 0755: they are imported by cz-recon,
+# never executed, and tui.py's own __main__ guard is not the entry point we use.
+# UPSTREAM and LICENSE travel with the source so the provenance and the MIT
+# notice are on the device, not just in the build tree.
+install -D -m 0755 files/cz-recon          "${ROOTFS_DIR}/usr/local/bin/cz-recon"
+install -D -m 0644 files/cz-recon-src/tui.py   "${ROOTFS_DIR}/usr/local/lib/cz-recon/tui.py"
+install -D -m 0644 files/cz-recon-src/recon.py "${ROOTFS_DIR}/usr/local/lib/cz-recon/recon.py"
+install -D -m 0644 files/cz-recon-src/i18n.py  "${ROOTFS_DIR}/usr/local/lib/cz-recon/i18n.py"
+install -D -m 0644 files/cz-recon-src/UPSTREAM "${ROOTFS_DIR}/usr/local/lib/cz-recon/UPSTREAM"
+install -D -m 0644 files/cz-recon-src/LICENSE  "${ROOTFS_DIR}/usr/local/lib/cz-recon/LICENSE"
+# The wavemon-on-tty2 monitor is retired: a curses app bound to a terminal the
+# menu does not own put all its behaviour in VT/getty plumbing, and it never
+# became reliable. cz-recon replaces it as a plain console child of the menu.
+# A cached rootfs keeps both the files whose install lines just disappeared and
+# the package dropped from 00-packages - the same trap the compositor retirement
+# below documents - so remove them explicitly rather than trusting the delta.
+rm -f "${ROOTFS_DIR}/usr/local/bin/cz-wifi-monitor" \
+      "${ROOTFS_DIR}/usr/local/lib/cz-wavemon-run" \
+      "${ROOTFS_DIR}/usr/local/lib/cz-wavemon-restore" \
+      "${ROOTFS_DIR}/etc/systemd/system/cz-wavemon.service"
+on_chroot << 'CHROOT'
+apt-get purge -y wavemon
+CHROOT
 install -D -m 0755 files/cz-hostname "${ROOTFS_DIR}/usr/local/bin/cz-hostname"
 install -D -m 0755 files/cz-splash "${ROOTFS_DIR}/usr/local/bin/cz-splash"
 install -D -m 0755 files/cz-firstboot "${ROOTFS_DIR}/usr/local/bin/cz-firstboot"

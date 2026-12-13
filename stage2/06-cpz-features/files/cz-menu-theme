@@ -257,7 +257,8 @@ m_net() {
 m_network() {
     menu NETWORK main \
       "WiFi"      '!m_net' \
-      "Eth Tool"  '!m_eth'
+      "Eth Tool"  '!m_eth' \
+      "Net Recon" 'cz-recon'
 }
 
 # Wired diagnostics, a text-mode subset of LAN Devil (MIT). Seven entries, not

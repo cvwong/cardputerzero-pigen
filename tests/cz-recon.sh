@@ -1,0 +1,227 @@
+#!/bin/bash
+# E2E test for the Network -> Net Recon entry (CV-Recon on the panel console).
+#
+# This replaces the wavemon-on-tty2 monitor, which was removed because binding a
+# curses app to a terminal the menu does not own put all its behaviour in
+# VT/getty plumbing: it deadlocked its own shutdown, and after that was fixed it
+# still exited after ~1s in some runs and stayed up in others. So the property
+# that matters most here is that NO such plumbing exists - cz-recon is an
+# ordinary console child of the menu, on the terminal the menu already owns.
+#
+# The assertions therefore guard three things: the vendored source is the pinned
+# upstream unmodified, only the curses front end is reachable (never the
+# framebuffer/evdev one), and no privileged nmap copy is installed.
+#
+# Deliberately static: nothing here imports or executes the vendored Python.
+# Running freshly fetched third-party code on the build host is not something a
+# test should do silently. The wrapper's own behaviour is exercised with mocks.
+# Run: bash tests/cz-recon.sh
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+FEAT="$HERE/../stage2/06-cpz-features"
+SRC="$FEAT/files/cz-recon-src"
+WRAPPER="$FEAT/files/cz-recon"
+PKGS="$FEAT/00-packages"
+INSTALL="$FEAT/01-run.sh"
+THEMED="$FEAT/files/cz-menu-theme"
+PLAIN="$FEAT/files/cz-menu"
+
+WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+MOCK="$WORK/bin"; mkdir -p "$MOCK"
+export CZ_TEST_CALLS="$WORK/calls.log"
+
+# The wrapper defaults to the absolute /usr/bin/python3, so a PATH mock cannot
+# intercept it - CZ_RECON_PYTHON is the seam that can. Record the environment it
+# was handed, not just the argv: pinning CYBERRECON_UI is the whole point.
+cat > "$MOCK/python3" <<'EOF'
+#!/bin/bash
+printf 'PYTHON ui=%s argv=%s\n' "${CYBERRECON_UI:-unset}" "$*" >> "$CZ_TEST_CALLS"
+exit 0
+EOF
+cat > "$MOCK/nmap" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$MOCK"/*
+
+fail=0
+ok()  { printf 'PASS: %s\n' "$1"; }
+bad() { printf 'FAIL: %s\n' "$1"; fail=1; }
+calls() { cat "$CZ_TEST_CALLS" 2>/dev/null; }
+called() { calls | grep -q "$1"; }
+# run_wrapper <libdir>
+# The wrapper's PATH is REPLACED with the mock dir, not prepended: the "nmap is
+# missing" case has to hold even when the build host has nmap installed. Only the
+# wrapper runs that way - the harness itself still needs the real PATH for
+# sha256sum/grep/awk. /bin/bash is absolute so env cannot resolve it against the
+# restricted PATH it is about to install.
+run_wrapper() {
+    local lib="$1"
+    : > "$CZ_TEST_CALLS"
+    env PATH="$MOCK" CZ_RECON_LIB="$lib" CZ_RECON_PYTHON="$MOCK/python3" \
+        /bin/bash "$WRAPPER" 2>&1
+}
+
+echo "=== the vendored source is the pinned upstream, unmodified ==="
+# sha256 pins, taken from upstream commit 6858f5d. These catch both a truncated
+# download and a later "harmless" local tweak to vendored code, which would make
+# the tree diverge from the commit UPSTREAM claims it came from.
+PIN_COMMIT=6858f5d18216aeb4318646db8019e089ac5ec746
+check_sha() {
+    local f="$1" want="$2" got
+    got=$(sha256sum "$SRC/$f" 2>/dev/null | cut -d' ' -f1)
+    [ "$got" = "$want" ] && ok "$f matches the pinned upstream blob" \
+        || bad "$f does not match the pin (got ${got:-missing})"
+}
+check_sha tui.py   e55a31e06717d3dd3d3755349aa360e8f2e5e75673308c387054e35996ac2036
+check_sha recon.py 1421aef206f5eec783c3727779105b46eeae045ef5759b261210a80d111095fa
+check_sha i18n.py  a854d536a6ef9c8418898ed307185df07f836bba2013f63aa73377afdb6e66fa
+check_sha LICENSE  ec48038b855cb32321e1cab2041fb7984717d860640170aedbc96b28e7bafb1b
+grep -qF "$PIN_COMMIT" "$SRC/UPSTREAM" \
+    && ok "UPSTREAM records the pinned commit" || bad "UPSTREAM does not name $PIN_COMMIT"
+# MIT requires the notice to travel with the code.
+grep -q 'MIT License' "$SRC/LICENSE" && ok "LICENSE is the MIT text" || bad "LICENSE is not MIT"
+grep -q 'nicsanchezr' "$SRC/LICENSE" \
+    && ok "the upstream copyright holder is credited" || bad "copyright attribution missing"
+
+echo "=== only the curses front end is shipped ==="
+# gfx.py is the framebuffer/evdev front end. It must not be vendored at all: it
+# opens the keyboard without EVIOCGRAB (racing the menu's own key reads) and
+# paints over fbcon's surface, and it needs python3-pil.
+[ ! -e "$SRC/gfx.py" ] && ok "gfx.py is not vendored" || bad "gfx.py is present - the display-stealing front end came back"
+for f in tui.py recon.py i18n.py; do
+    grep -qE '^\s*(from PIL|import PIL)' "$SRC/$f" \
+        && bad "$f imports Pillow at module level - curses mode must not need it" \
+        || ok "$f needs no Pillow"
+done
+# tui.py may still reference gfx, but only lazily inside run_gfx(). A module-level
+# import would make the curses path fail on an image with no Pillow.
+awk '/^import gfx|^from gfx/{bad=1} END{exit !bad}' "$SRC/tui.py" \
+    && bad "tui.py imports gfx at module level" \
+    || ok "tui.py's gfx import stays lazy, inside run_gfx()"
+grep -q 'import gfx' "$SRC/tui.py" \
+    && ok "the lazy gfx import is still there (upstream unmodified)" \
+    || bad "tui.py no longer references gfx - the pin or the file changed"
+
+echo "=== the wrapper pins curses and preflights before taking the terminal ==="
+out=$(run_wrapper "$SRC"); rc=$?
+[ "$rc" = 0 ] && ok "exits 0 when nmap and the source are present" || bad "exit was $rc: $out"
+called 'PYTHON ui=curses' \
+    && ok "forces CYBERRECON_UI=curses, so the gfx front end can never be picked" \
+    || bad "did not pin curses: $(calls)"
+# -I must be the FIRST interpreter argument, so match it right after "argv=".
+# Requiring a leading space here matched nothing: argv starts with -I itself.
+called 'PYTHON .*argv=-I ' && ok "runs python with -I so PYTHONPATH cannot shadow the modules" \
+    || bad "python is not isolated: $(calls)"
+called "PYTHON .* $SRC" && ok "passes the vendored lib directory to the interpreter" \
+    || bad "lib dir not passed: $(calls)"
+called 'tui.entry()' && ok "calls upstream's entry point" || bad "does not call tui.entry(): $(calls)"
+# Must match the exec line, not the word anywhere in the file: the comment above
+# it also says "pycache_prefix", so a bare grep stayed green when the flag itself
+# was deleted. Found by mutation testing.
+grep -qE '^exec .*-X pycache_prefix=' "$WRAPPER" \
+    && ok "caches bytecode outside the read-only lib dir" \
+    || bad "no pycache_prefix on the exec line - every launch recompiles on this board"
+
+# Missing nmap must be one clear line, not a curses screen that then errors.
+rm -f "$MOCK/nmap"
+out=$(run_wrapper "$SRC"); rc=$?
+[ "$rc" = 1 ] && ok "exits 1 when nmap is absent" || bad "exit was $rc, expected 1"
+case "$out" in *"nmap is not installed"*) ok "says nmap is missing" ;;
+    *) bad "no clear message about nmap: $out" ;; esac
+called 'PYTHON' && bad "started the UI even though nmap is missing" \
+    || ok "does not start curses without nmap"
+cat > "$MOCK/nmap" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$MOCK/nmap"
+out=$(run_wrapper "$WORK/empty"); rc=$?
+[ "$rc" = 1 ] && ok "exits 1 when the vendored source is missing" || bad "exit was $rc, expected 1"
+case "$out" in *"missing vendored source"*) ok "says the source is missing" ;;
+    *) bad "no clear message about the source: $out" ;; esac
+called 'PYTHON' && bad "ran python against a missing source tree" \
+    || ok "does not run python without the source"
+
+echo "=== no privileged nmap copy is installed ==="
+# Upstream's postinst grants cap_net_raw,cap_net_admin,cap_net_bind_service to a
+# private nmap copy. We rely on recon.nmap_base()'s plain-`nmap` fallback instead
+# ("limited" mode): a capability-bearing *copy* is not refreshed by apt upgrade
+# nmap, so it silently misses security updates.
+# Only the install script and the package list can actually grant capabilities.
+# UPSTREAM mentions setcap in prose to explain why we do NOT use it, so grepping
+# the whole stage matched the rationale rather than a real grant.
+grep -qE 'setcap|cap_net_(raw|admin)' "$INSTALL" "$PKGS" \
+    && bad "the build grants file capabilities to nmap" \
+    || ok "the build grants no file capabilities"
+grep -q 'nmap-cap' "$INSTALL" && bad "01-run.sh creates the capability copy" \
+    || ok "no capability-bearing nmap copy is created"
+grep -q 'cybervaras-recon' "$INSTALL" \
+    && bad "01-run.sh references upstream's package paths" \
+    || ok "installs under our own /usr/local/lib/cz-recon, not upstream's package path"
+
+echo "=== the build wires it up ==="
+grep -qxF 'nmap' "$PKGS" \
+    && ok "nmap is declared in 00-packages (immune to 07-trim's autoremove)" \
+    || bad "nmap is not declared - autoremove could drop a menu entry's engine"
+grep -qxF 'wavemon' "$PKGS" && bad "wavemon is still declared" || ok "wavemon is no longer declared"
+# 01-run.sh aligns install targets with runs of spaces; compare against a
+# whitespace-normalised copy so the assertion does not depend on column alignment.
+INSTALL_NORM=$(sed 's/  */ /g' "$INSTALL")
+for f in "0755 files/cz-recon:\${ROOTFS_DIR}/usr/local/bin/cz-recon" \
+         "0644 files/cz-recon-src/tui.py:\${ROOTFS_DIR}/usr/local/lib/cz-recon/tui.py" \
+         "0644 files/cz-recon-src/recon.py:\${ROOTFS_DIR}/usr/local/lib/cz-recon/recon.py" \
+         "0644 files/cz-recon-src/i18n.py:\${ROOTFS_DIR}/usr/local/lib/cz-recon/i18n.py" \
+         "0644 files/cz-recon-src/UPSTREAM:\${ROOTFS_DIR}/usr/local/lib/cz-recon/UPSTREAM" \
+         "0644 files/cz-recon-src/LICENSE:\${ROOTFS_DIR}/usr/local/lib/cz-recon/LICENSE"; do
+    mode=${f%% *}; rest=${f#* }; src=${rest%%:*}; dst=${rest#*:}
+    printf '%s\n' "$INSTALL_NORM" | grep -qF "install -D -m $mode $src \"$dst\"" \
+        && ok "installs $src ($mode)" || bad "missing install line for $src"
+done
+
+echo "=== the retired wavemon monitor cannot survive a cached rootfs ==="
+# pi-gen reuses work/<IMG>/stage2/rootfs, which keeps files whose install lines
+# disappeared and packages dropped from 00-packages. Without these the old
+# monitor would still be on the image after the revert.
+for p in /usr/local/bin/cz-wifi-monitor /usr/local/lib/cz-wavemon-run \
+         /usr/local/lib/cz-wavemon-restore /etc/systemd/system/cz-wavemon.service; do
+    grep -qF "\"\${ROOTFS_DIR}$p\"" "$INSTALL" \
+        && ok "removes the retired $p" || bad "no rm for $p - a cached rootfs keeps it"
+done
+grep -q 'apt-get purge -y wavemon' "$INSTALL" \
+    && ok "purges the wavemon package from a cached rootfs" \
+    || bad "wavemon is not purged - dropping it from 00-packages does not uninstall it"
+# The retirement lines above, and UPSTREAM's rationale, legitimately name
+# wavemon - grepping the stage for the word matched the code that removes it.
+# What must be gone is the feature itself: no shipped files, no menu entry.
+wf=$(find "$FEAT" \( -name '*wavemon*' -o -name '*cz-wifi-monitor*' \) -print -quit)
+[ -z "$wf" ] && ok "no wavemon files remain in the stage" || bad "still shipped: $wf"
+grep -qiE 'wavemon|cz-wifi-monitor' "$THEMED" "$PLAIN" \
+    && bad "a menu still points at the removed monitor" \
+    || ok "neither menu references the removed monitor"
+
+echo "=== both menus expose it identically ==="
+net_labels() { awk '/^m_network\(\)/,/^\}/' "$1" | grep -oE '"[^"]+"' | tr '\n' ' '; }
+net_cmds()   { awk '/^m_network\(\)/,/^\}/' "$1" | grep -oE "'[^']+'"  | tr '\n' ' '; }
+tl=$(net_labels "$THEMED"); pl=$(net_labels "$PLAIN")
+tc=$(net_cmds "$THEMED");   pc=$(net_cmds "$PLAIN")
+[ -n "$tl" ] && [ "$tl" = "$pl" ] && ok "both menus list the same Network labels ($tl)" \
+    || bad "menu labels drifted: themed=[$tl] plain=[$pl]"
+[ "$tc" = "$pc" ] && ok "both menus bind the same Network commands" \
+    || bad "menu commands drifted: themed=[$tc] plain=[$pc]"
+printf '%s\n' "$tl" | grep -qF '"Net Recon"' && ok "the entry is labelled Net Recon" \
+    || bad "no Net Recon label: $tl"
+printf '%s\n' "$tc" | grep -qF "'cz-recon'" && ok "and it runs cz-recon" \
+    || bad "Net Recon does not call cz-recon: $tc"
+# Row budget: box + title + status + separator + "0 Back" is 6 rows against a
+# 14-row panel (13 under tmux), so a submenu can carry at most 8 entries.
+# Count matching LINES, not words: labels contain spaces ("Eth Tool"), so
+# `wc -w` on the joined label list overcounts and passes a budget it should fail.
+n=$(awk '/^m_network\(\)/,/^\}/' "$THEMED" | grep -coE '"[^"]+"')
+[ "$n" -eq 3 ] && ok "Network has exactly the 3 entries expected" \
+    || bad "expected 3 Network entries, counted $n - the counter or the menu changed"
+[ "$n" -le 8 ] && ok "$n entries fits the 14-row panel budget (max 8)" \
+    || bad "$n entries would overflow the 14-row panel"
+
+echo
+if [ "$fail" = 0 ]; then echo "CZ-RECON OK"; else echo "CZ-RECON PROBLEM"; exit 1; fi

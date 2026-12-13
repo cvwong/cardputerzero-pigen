@@ -1,0 +1,52 @@
+#!/bin/bash
+# cz-recon — network recon and quick security audit on the panel console.
+#
+# Text-mode front end of CV-Recon
+# (https://github.com/nicsanchezr/cyberrecon-cardputerzero, MIT). See
+# /usr/local/lib/cz-recon/UPSTREAM for the pinned commit and for what is
+# deliberately not vendored.
+#
+# Upstream can also draw RGB565 straight to the panel framebuffer and read raw
+# evdev. That front end is not shipped here, and CYBERRECON_UI is pinned to
+# curses so it can never be selected by accident: the menu runs this as a child
+# and blocks on it, so there is exactly one reader of the terminal and no
+# display handoff. The gfx path would race the menu's own key reads (it opens
+# the keyboard without EVIOCGRAB) and paint over fbcon's surface, and would pull
+# in python3-pil. Same reasoning as cz-eth's text-mode subset of LAN Devil.
+#
+# Runs unprivileged. nmap is used in its "limited" mode - no capability-bearing
+# copy is installed - so host discovery is TCP probes plus the kernel ARP table
+# rather than ARP/SYN scans. The UI says so on screen. UPSTREAM explains why.
+set -u
+
+# Overridable for the same reason cz-eth's knobs are: a hardcoded path discards
+# the mocks tests put in front of it, and makes the vendored tree unrunnable
+# straight from a checkout.
+LIB=${CZ_RECON_LIB:-/usr/local/lib/cz-recon}
+PY=${CZ_RECON_PYTHON:-/usr/bin/python3}
+
+# Check before starting curses, not after. recon.py does handle a missing nmap,
+# but only once a scan is under way, so the user would get a full-screen UI and
+# then an error inside it instead of one clear line on the console.
+if ! command -v nmap >/dev/null 2>&1; then
+    echo "cz-recon: nmap is not installed"
+    echo "  apt install nmap"
+    exit 1
+fi
+
+if [ ! -f "$LIB/tui.py" ]; then
+    echo "cz-recon: missing vendored source in $LIB"
+    exit 1
+fi
+
+export CYBERRECON_UI=curses
+
+# -I so a stray PYTHONPATH in the login environment cannot shadow the vendored
+# recon/i18n modules. It ignores PYTHON* variables only, so CYBERRECON_UI above
+# is still seen.
+#
+# pycache_prefix because /usr/local/lib is not writable by the login user:
+# without it every launch recompiles ~82 KB of Python and silently fails to
+# cache the result, which is slow on this board.
+exec "$PY" -I -X pycache_prefix="${XDG_CACHE_HOME:-$HOME/.cache}/cz-recon" \
+    -c 'import sys; sys.path.insert(0, sys.argv[1]); import tui; tui.entry()' "$LIB"
