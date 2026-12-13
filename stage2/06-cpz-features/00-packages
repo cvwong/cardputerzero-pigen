@@ -29,6 +29,8 @@ netcat-openbsd
 # cz-recon's scan engine (CV-Recon drives nmap and interprets its XML). Declared
 # for the same reason as netcat-openbsd above: it is load-bearing for a menu
 # entry, so it must be marked manual and survive 07-trim's autoremove.
-# 4.5 MB. No capability-bearing copy is installed, so it runs in nmap's
-# "limited" mode as the login user - see files/cz-recon-src/UPSTREAM.
+# 4.5 MB. Granted cap_net_raw,cap_net_admin,cap_net_bind_service in 01-run.sh so
+# cz-recon runs in nmap's FULL mode as the login user - an explicit privilege
+# grant, see files/cz-recon-src/UPSTREAM. libcap2-bin (setcap) is already present
+# via the base system.
 nmap

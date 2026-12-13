@@ -143,22 +143,42 @@ case "$out" in *"missing vendored source"*) ok "says the source is missing" ;;
 called 'PYTHON' && bad "ran python against a missing source tree" \
     || ok "does not run python without the source"
 
-echo "=== no privileged nmap copy is installed ==="
-# Upstream's postinst grants cap_net_raw,cap_net_admin,cap_net_bind_service to a
-# private nmap copy. We rely on recon.nmap_base()'s plain-`nmap` fallback instead
-# ("limited" mode): a capability-bearing *copy* is not refreshed by apt upgrade
-# nmap, so it silently misses security updates.
-# Only the install script and the package list can actually grant capabilities.
-# UPSTREAM mentions setcap in prose to explain why we do NOT use it, so grepping
-# the whole stage matched the rationale rather than a real grant.
-grep -qE 'setcap|cap_net_(raw|admin)' "$INSTALL" "$PKGS" \
-    && bad "the build grants file capabilities to nmap" \
-    || ok "the build grants no file capabilities"
-grep -q 'nmap-cap' "$INSTALL" && bad "01-run.sh creates the capability copy" \
-    || ok "no capability-bearing nmap copy is created"
-grep -q 'cybervaras-recon' "$INSTALL" \
-    && bad "01-run.sh references upstream's package paths" \
-    || ok "installs under our own /usr/local/lib/cz-recon, not upstream's package path"
+echo "=== full mode: an explicit, fail-safe capability grant ==="
+# The user chose full mode on 2026-12-13, reversing the original no-setcap call.
+# The grant must be a SYMLINK to the real binary, never a copy: a copy is not
+# refreshed by `apt upgrade nmap` and would silently keep an old privileged
+# binary. With a symlink an upgrade replaces nmap and drops its caps, so the app
+# degrades to limited mode on its own - fail-safe, not silently vulnerable.
+cap_path=$(sed -n 's/^NMAP_CAP = "\([^"]*\)".*/\1/p' "$SRC/recon.py")
+[ -n "$cap_path" ] && ok "upstream expects the capability binary at $cap_path" \
+    || bad "cannot read NMAP_CAP from recon.py - the pin or upstream changed"
+# Cross-check the path we create against the path upstream actually looks for.
+# Hardcoding it here would let the two drift apart unnoticed.
+want_link="ln -sfn /usr/bin/nmap \"\${ROOTFS_DIR}${cap_path}\""
+grep -qF "$want_link" "$INSTALL" \
+    && ok "creates that exact path as a symlink to the real nmap" \
+    || bad "no symlink at the path recon.py looks for (wanted: $want_link)"
+# Ignore comments: the rationale prose mentions copying nmap on purpose.
+grep -vE '^[[:space:]]*#' "$INSTALL" | grep -qE '(^|[[:space:]])(cp|install)[[:space:]].*nmap' \
+    && bad "01-run.sh copies nmap - a copy goes stale across upgrades" \
+    || ok "nmap is symlinked, never copied"
+grep -qF '/usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap' "$INSTALL" \
+    && ok "grants exactly the three caps to /usr/bin/nmap" \
+    || bad "the setcap grant is missing or targets something else"
+# setcap/getcap live in /usr/sbin, which is not always on the chroot PATH.
+grep -qE '^[[:space:]]*setcap ' "$INSTALL" \
+    && bad "setcap called without its /usr/sbin path - may not resolve in the chroot" \
+    || ok "setcap invoked by absolute path"
+n=$(grep -cE '/usr/sbin/setcap ' "$INSTALL")
+[ "$n" -eq 1 ] && ok "exactly one setcap grant in the stage (nmap only)" \
+    || bad "expected 1 setcap grant, found $n - something else got capabilities"
+# Non-comment lines only: prose mentioning sudo is not an escalation.
+grep -vE '^[[:space:]]*#' "$WRAPPER" | grep -q 'sudo' \
+    && bad "the wrapper escalates - the app itself must stay unprivileged" \
+    || ok "the wrapper never escalates; only nmap carries caps"
+grep -q 'FULL mode' "$SRC/UPSTREAM" \
+    && ok "UPSTREAM documents the grant rather than the old limited-mode rationale" \
+    || bad "UPSTREAM still describes limited mode - docs contradict the build"
 
 echo "=== the build wires it up ==="
 grep -qxF 'nmap' "$PKGS" \

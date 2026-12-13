@@ -14,9 +14,11 @@
 # the keyboard without EVIOCGRAB) and paint over fbcon's surface, and would pull
 # in python3-pil. Same reasoning as cz-eth's text-mode subset of LAN Devil.
 #
-# Runs unprivileged. nmap is used in its "limited" mode - no capability-bearing
-# copy is installed - so host discovery is TCP probes plus the kernel ARP table
-# rather than ARP/SYN scans. The UI says so on screen. UPSTREAM explains why.
+# The app itself runs unprivileged. nmap carries file capabilities (granted in
+# 01-run.sh) and is reached through /usr/lib/cybervaras-recon/nmap-cap, a symlink
+# to the real binary, so scans run in nmap's FULL mode: SYN, OS detection and UDP
+# are available. If an nmap upgrade drops those caps the app detects it and falls
+# back to "limited" mode on its own, saying so on screen. UPSTREAM explains why.
 set -u
 
 # Overridable for the same reason cz-eth's knobs are: a hardcoded path discards

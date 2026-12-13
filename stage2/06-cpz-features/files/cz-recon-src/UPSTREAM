@@ -42,27 +42,44 @@ so there is exactly one reader of the terminal, and no VT, getty or framebuffer
 handoff exists to get wrong. That is the whole class of bug that made the
 wavemon-on-tty2 monitor unreliable and led to its removal.
 
-Privileges: no setcap, so nmap runs in "limited" mode
-----------------------------------------------------
-Upstream's packaging/postinst copies nmap to
-/usr/lib/cybervaras-recon/nmap-cap and grants it
-cap_net_raw,cap_net_admin,cap_net_bind_service. This image does NOT do that.
+Privileges: nmap carries file capabilities, so scans run in FULL mode
+------------------------------------------------------------------
+An explicit privilege grant, chosen by the user on 2026-12-13 after trying
+limited mode on the device. 01-run.sh runs
 
-recon.nmap_base() already falls back to plain `nmap` on PATH when that copy is
-absent, and nmap_mode() then reports "limited", which the UI states on screen.
-Limited mode discovers hosts with TCP probes to common ports plus the kernel
-ARP table instead of ARP/SYN scans. What is lost: SYN scan, OS detection and
-ARP discovery. What is kept: host discovery, port scanning, service/version
-detection and every NSE finding.
+    setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
 
-Skipping the capability copy is worth that trade. It keeps a privileged binary
-out of the image, and it avoids a maintenance trap upstream documents itself:
-the copy is a *copy*, so `apt upgrade nmap` does not refresh it and the README
-asks for `apt install --reinstall` after every nmap upgrade. A stale
-capability-bearing binary that silently misses security updates is exactly what
-this image's kernel-pin and apt work tries to avoid.
+and creates /usr/lib/cybervaras-recon/nmap-cap as a SYMLINK to /usr/bin/nmap.
+/usr/bin/nmap is the only capability-bearing binary in the image. The app itself
+still runs as the login user, never root.
 
-CYBERRECON_NMAP overrides the nmap command if a privileged scan is ever wanted.
+The symlink is load-bearing, not cosmetic. recon.nmap_base() takes the privileged
+path only when that exact name exists, is executable and is non-empty, and both
+os.path.getsize and os.access follow symlinks. nmap_mode() then reports "caps"
+and nmap is invoked with --privileged, enabling SYN scans, OS detection, UDP
+scans and native ARP discovery.
+
+Why a symlink rather than upstream's private copy: upstream's postinst COPIES
+nmap, and a copy is never refreshed by `apt upgrade nmap` - its README asks for
+`apt install --reinstall` after every nmap upgrade, so a stale privileged binary
+silently misses security updates. With a symlink there is only ever one nmap. An
+upgrade replaces it and drops its file capabilities; _caps_work() then fails,
+nmap_base() falls back to plain `nmap`, and the app reports "limited" on screen.
+That is fail-safe degradation, not a silent vulnerability.
+
+To restore full mode after an nmap upgrade:
+
+    sudo /usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
+
+The symlink survives upgrades, so that one command is enough. setcap and getcap
+live in /usr/sbin, which a login shell does not have on PATH.
+
+What limited mode costs, if the caps are ever absent: RAW_ONLY = ("os", "udp")
+are marked "(n/a)" and blocked, and host discovery falls back to TCP probes to
+ten common ports plus the kernel ARP table. Everything else - quick, services,
+audit, ports, web, ssh, smb, all, vuln - works either way.
+
+CYBERRECON_NMAP overrides the nmap command entirely.
 
 Scope
 -----

@@ -158,6 +158,30 @@ install -D -m 0644 files/cz-recon-src/recon.py "${ROOTFS_DIR}/usr/local/lib/cz-r
 install -D -m 0644 files/cz-recon-src/i18n.py  "${ROOTFS_DIR}/usr/local/lib/cz-recon/i18n.py"
 install -D -m 0644 files/cz-recon-src/UPSTREAM "${ROOTFS_DIR}/usr/local/lib/cz-recon/UPSTREAM"
 install -D -m 0644 files/cz-recon-src/LICENSE  "${ROOTFS_DIR}/usr/local/lib/cz-recon/LICENSE"
+# FULL-MODE NMAP - AN EXPLICIT PRIVILEGE GRANT, chosen by the user 2026-12-13.
+# /usr/bin/nmap gets cap_net_raw,cap_net_admin,cap_net_bind_service so cz-recon
+# can run SYN, OS-detection and UDP scans as the login user rather than in
+# nmap's "limited" mode. This is the only capability-bearing binary in the
+# image; nothing else here is setcap'd.
+#
+# The symlink is load-bearing, not cosmetic. recon.nmap_base() takes the
+# privileged path only when /usr/lib/cybervaras-recon/nmap-cap exists, is
+# executable and is non-empty - and os.path.getsize/os.access both follow
+# symlinks. Pointing that name at the real binary keeps exactly ONE nmap, which
+# is strictly better than upstream's private *copy*: `apt upgrade nmap` replaces
+# the binary and drops its file capabilities, so the app fails safe back to
+# limited mode instead of silently running a stale privileged copy. Re-apply
+# setcap after an nmap upgrade to restore full mode.
+#
+# The caps survive export because export-image/prerun.sh rsyncs with -aHAXx
+# (X = xattrs) and security.capability is an xattr. Absolute paths because
+# setcap/getcap live in /usr/sbin, which is not always on the chroot PATH.
+install -d "${ROOTFS_DIR}/usr/lib/cybervaras-recon"
+ln -sfn /usr/bin/nmap "${ROOTFS_DIR}/usr/lib/cybervaras-recon/nmap-cap"
+on_chroot << 'CHROOT'
+/usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
+/usr/sbin/getcap /usr/bin/nmap
+CHROOT
 # The wavemon-on-tty2 monitor is retired: a curses app bound to a terminal the
 # menu does not own put all its behaviour in VT/getty plumbing, and it never
 # became reliable. cz-recon replaces it as a plain console child of the menu.
