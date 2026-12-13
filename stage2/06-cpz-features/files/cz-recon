@@ -50,5 +50,15 @@ export CYBERRECON_UI=curses
 # pycache_prefix because /usr/local/lib is not writable by the login user:
 # without it every launch recompiles ~82 KB of Python and silently fails to
 # cache the result, which is slow on this board.
-exec "$PY" -I -X pycache_prefix="${XDG_CACHE_HOME:-$HOME/.cache}/cz-recon" \
+# Deliberately not exec: the exit status has to be translated. Both menus run a
+# command as `[ "$rc" -eq 100 ] || pause`, so 100 is the established "no
+# press-any-key needed" signal (cz-wifi already returns it for a cancelled
+# selection). A clean quit has already restored the screen and the user is on
+# their way back to the menu, so the pause is pure friction. Every other status
+# passes through unchanged, so a real failure still holds its message on screen
+# instead of vanishing straight back to the menu.
+"$PY" -I -X pycache_prefix="${XDG_CACHE_HOME:-$HOME/.cache}/cz-recon" \
     -c 'import sys; sys.path.insert(0, sys.argv[1]); import tui; tui.entry()' "$LIB"
+rc=$?
+[ "$rc" -eq 0 ] && exit 100
+exit "$rc"

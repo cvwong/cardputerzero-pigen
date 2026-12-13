@@ -36,7 +36,7 @@ export CZ_TEST_CALLS="$WORK/calls.log"
 cat > "$MOCK/python3" <<'EOF'
 #!/bin/bash
 printf 'PYTHON ui=%s argv=%s\n' "${CYBERRECON_UI:-unset}" "$*" >> "$CZ_TEST_CALLS"
-exit 0
+exit "${CZ_TEST_PY_RC:-0}"
 EOF
 cat > "$MOCK/nmap" <<'EOF'
 #!/bin/bash
@@ -105,7 +105,21 @@ grep -q 'import gfx' "$SRC/tui.py" \
 
 echo "=== the wrapper pins curses and preflights before taking the terminal ==="
 out=$(run_wrapper "$SRC"); rc=$?
-[ "$rc" = 0 ] && ok "exits 0 when nmap and the source are present" || bad "exit was $rc: $out"
+# Both menus do `[ "$rc" -eq 100 ] || pause`, so a clean quit must exit 100 to
+# skip the "press any key" screen and drop straight back to the menu.
+[ "$rc" = 100 ] && ok "exits 100 on a clean quit, so the menu skips its pause" \
+    || bad "exit was $rc, expected 100 (the menu would show press-any-key): $out"
+# A real failure must NOT be swallowed into 100, or its message would vanish
+# before the user could read it.
+export CZ_TEST_PY_RC=3
+out=$(run_wrapper "$SRC"); rc=$?
+[ "$rc" = 3 ] && ok "passes a non-zero UI status through unchanged" \
+    || bad "exit was $rc, expected 3 - a failure must still hold the pause"
+export CZ_TEST_PY_RC=1
+out=$(run_wrapper "$SRC"); rc=$?
+[ "$rc" = 1 ] && ok "passes status 1 through too (not just 3)" \
+    || bad "exit was $rc, expected 1"
+unset CZ_TEST_PY_RC
 called 'PYTHON ui=curses' \
     && ok "forces CYBERRECON_UI=curses, so the gfx front end can never be picked" \
     || bad "did not pin curses: $(calls)"
@@ -116,12 +130,14 @@ called 'PYTHON .*argv=-I ' && ok "runs python with -I so PYTHONPATH cannot shado
 called "PYTHON .* $SRC" && ok "passes the vendored lib directory to the interpreter" \
     || bad "lib dir not passed: $(calls)"
 called 'tui.entry()' && ok "calls upstream's entry point" || bad "does not call tui.entry(): $(calls)"
-# Must match the exec line, not the word anywhere in the file: the comment above
-# it also says "pycache_prefix", so a bare grep stayed green when the flag itself
-# was deleted. Found by mutation testing.
-grep -qE '^exec .*-X pycache_prefix=' "$WRAPPER" \
+# Must match the interpreter invocation, not the word anywhere in the file: the
+# comment above it also says "pycache_prefix", so a bare grep stayed green when
+# the flag itself was deleted. Found by mutation testing. Comments are stripped
+# first, and the match does not depend on `exec` - the wrapper stopped using exec
+# when it began translating the exit status.
+grep -vE '^[[:space:]]*#' "$WRAPPER" | grep -qE '"\$PY" .*-X pycache_prefix=' \
     && ok "caches bytecode outside the read-only lib dir" \
-    || bad "no pycache_prefix on the exec line - every launch recompiles on this board"
+    || bad "no pycache_prefix on the interpreter line - every launch recompiles on this board"
 
 # Missing nmap must be one clear line, not a curses screen that then errors.
 rm -f "$MOCK/nmap"
