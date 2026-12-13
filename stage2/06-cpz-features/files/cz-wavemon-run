@@ -20,6 +20,7 @@ IFACE=$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null \
         | awk -F: '$2=="wifi"{print $1; exit}')
 
 if [ -z "$IFACE" ]; then
+    logger -t cz-wavemon "no wifi device found; not starting wavemon" 2>/dev/null || true
     echo "cz-wavemon: no wifi device found"
     echo "  neither the internal radio nor a USB dongle is present."
     # Hold the message on screen: this runs on the monitor console, and the unit
@@ -27,5 +28,11 @@ if [ -z "$IFACE" ]; then
     sleep 5
     exit 1
 fi
+
+# Record the decision in the journal. wavemon is a curses app writing to the
+# terminal, so its own output never reaches journald - without this a failed
+# launch is invisible apart from systemd's bare ExecMainStatus, which is exactly
+# how the 2026-12-05 deadlock hid.
+logger -t cz-wavemon "starting wavemon on $IFACE (tty2)" 2>/dev/null || true
 
 exec "$WAVEMON" -i "$IFACE"

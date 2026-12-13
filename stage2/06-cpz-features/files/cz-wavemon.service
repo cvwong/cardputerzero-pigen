@@ -1,11 +1,17 @@
 [Unit]
 Description=wavemon WiFi monitor on the external display (tty2)
 Documentation=man:wavemon(1)
-# The monitor console belongs to getty@tty2 while idle and wavemon needs the
-# terminal to itself. TTYVHangup hangs the getty up; Conflicts stops systemd
-# restarting it underneath us while wavemon holds the tty.
+# The monitor console belongs to getty@tty2 while idle, so cz-wifi-monitor stops
+# that getty before starting this unit and ExecStopPost brings it back.
+#
+# Deliberately NO Conflicts=getty@tty2.service. That pairing deadlocks: the
+# ExecStopPost restart of the getty cannot complete while this unit is still
+# deactivating, because the two conflict; and this unit cannot finish
+# deactivating until ExecStopPost returns. Each waits on the other. Observed on
+# hardware 2026-12-12 as "State 'stop-post' timed out. Terminating." after
+# systemd's 90s stop timeout, with the panel frozen on the menu's "press any
+# key" for the whole wait and tty2 left with no owner.
 After=getty@tty2.service
-Conflicts=getty@tty2.service
 
 [Service]
 Type=simple

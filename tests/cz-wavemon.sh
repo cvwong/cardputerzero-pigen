@@ -53,8 +53,16 @@ EOF
 cat > "$MOCK/sudo" <<'EOF'
 #!/bin/bash
 printf 'SUDO %s\n' "$*" >> "$CZ_TEST_CALLS"
-# sudo consumes the rest of the command line as the thing it ran.
-exit "${CZ_TEST_SUDO_RC:-0}"
+# Real sudo runs the command it was given. A mock that only recorded and exited
+# would never execute the `sh -c '...'` payload, so the systemctl calls inside it
+# would go unobserved and the ordering assertions would test nothing.
+[ "${CZ_TEST_SUDO_RC:-0}" = 0 ] || exit "${CZ_TEST_SUDO_RC}"
+exec "$@"
+EOF
+cat > "$MOCK/logger" <<'EOF'
+#!/bin/bash
+printf 'LOGGER %s\n' "$*" >> "$CZ_TEST_CALLS"
+exit 0
 EOF
 # cz-wavemon-run sleeps 5s on the no-radio path; that wait tests nothing.
 cat > "$MOCK/sleep" <<'EOF'
@@ -85,6 +93,10 @@ lo:loopback:connected (externally)
 eth0:ethernet:unavailable')
 called 'WAVEMON -i wlan1' && ok "picks the connected wlan1 even when wlan0 is listed first" \
     || bad "did not prefer the connected radio: $out"
+# wavemon is a curses app writing to the terminal, so its own output never reaches
+# journald. Without this log a failed launch is invisible bar ExecMainStatus.
+called 'LOGGER -t cz-wavemon' && ok "logs the chosen interface to the journal" \
+    || bad "no journal record of which radio was selected: $(calls)"
 out=$(run_iface 'wlan1:wifi:connected
 wlan0:wifi:disconnected')
 called 'WAVEMON -i wlan1' && ok "still picks wlan1 when it is listed first" \
@@ -111,8 +123,15 @@ echo "=== on exit the monitor is put back the way it was found ==="
 CZ_TEST_SYSTEMCTL_RC=0 bash "$RESTORE" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && ok "exits 0" || bad "exit was $rc; a failing ExecStopPost marks the unit failed"
 called 'CHVT 1' && ok "returns the console to the panel" || bad "did not chvt back to tty1"
-called 'SYSTEMCTL start getty@tty2.service' && ok "restores the monitor login prompt" \
+called 'SYSTEMCTL start --no-block getty@tty2.service' \
+    && ok "restores the monitor login prompt" \
     || bad "left tty2 without a getty - the monitor would be dead afterwards"
+# The deadlock regression: a synchronous start here cannot complete while this
+# unit is still deactivating, and the unit cannot finish until ExecStopPost
+# returns. Observed as "State 'stop-post' timed out" after 90s on hardware.
+grep -q 'systemctl start --no-block getty@tty2' "$RESTORE" \
+    && ok "queues the getty restart with --no-block, so ExecStopPost cannot block the stop" \
+    || bad "the getty restart is synchronous - that is what deadlocked stop-post"
 : > "$CZ_TEST_CALLS"
 CZ_TEST_SYSTEMCTL_RC=1 bash "$RESTORE" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && ok "still exits 0 when restarting getty fails" \
@@ -122,21 +141,28 @@ echo "=== the launcher starts the unit before switching the display ==="
 : > "$CZ_TEST_CALLS"
 CZ_TEST_SUDO_RC=0 bash "$LAUNCHER" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && ok "exits 0 on success" || bad "exit was $rc"
-called 'SUDO systemctl start cz-wavemon.service' && ok "starts the unit via systemctl" \
+called 'SYSTEMCTL stop getty@tty2.service' && ok "stops the monitor getty so the unit can own tty2" \
+    || bad "did not stop getty@tty2 - it would fight wavemon for the terminal"
+called 'SYSTEMCTL start cz-wavemon.service' && ok "starts the unit" \
     || bad "did not start cz-wavemon.service"
 called 'CHVT 2' && ok "switches the display to the monitor" || bad "never switched to tty2"
-start_line=$(calls | grep -n 'SUDO systemctl start' | cut -d: -f1 | head -1)
+stop_line=$(calls | grep -n 'SYSTEMCTL stop getty@tty2' | cut -d: -f1 | head -1)
+start_line=$(calls | grep -n 'SYSTEMCTL start cz-wavemon' | cut -d: -f1 | head -1)
 chvt_line=$(calls | grep -n 'CHVT 2' | cut -d: -f1 | head -1)
-if [ -n "$start_line" ] && [ -n "$chvt_line" ] && [ "$start_line" -lt "$chvt_line" ]; then
-    ok "starts the unit before switching (otherwise the monitor shows a dead tty2)"
+if [ -n "$stop_line" ] && [ -n "$start_line" ] && [ -n "$chvt_line" ] \
+   && [ "$stop_line" -lt "$start_line" ] && [ "$start_line" -lt "$chvt_line" ]; then
+    ok "orders stop-getty -> start-unit -> chvt (a switch before the start shows a dead tty2)"
 else
-    bad "ordering wrong: start=$start_line chvt=$chvt_line"
+    bad "ordering wrong: stop=$stop_line start=$start_line chvt=$chvt_line"
 fi
 : > "$CZ_TEST_CALLS"
 CZ_TEST_SUDO_RC=1 bash "$LAUNCHER" >/dev/null 2>&1; rc=$?
 [ "$rc" = 1 ] && ok "exits 1 when the unit will not start" || bad "exit was $rc, expected 1"
 called 'CHVT' && bad "switched to tty2 even though the unit failed to start" \
     || ok "does not switch the display when the start failed"
+called 'SUDO systemctl start getty@tty2.service' \
+    && ok "puts the monitor getty back after a failed start" \
+    || bad "left the monitor with nothing on it after a failed start"
 
 echo "=== the unit owns tty2 and cannot start at boot ==="
 grep -q '^Type=simple$' "$UNIT" && ok "Type=simple" || bad "not Type=simple"
@@ -147,9 +173,13 @@ done
 for k in StandardInput StandardOutput StandardError; do
     grep -q "^$k=tty$" "$UNIT" && ok "$k=tty" || bad "$k is not tty - wavemon would not see the terminal"
 done
-grep -q '^Conflicts=getty@tty2.service$' "$UNIT" \
-    && ok "conflicts with getty@tty2 so they cannot fight over the terminal" \
-    || bad "no Conflicts=getty@tty2.service"
+# Must be ABSENT. Conflicts=getty@tty2 plus an ExecStopPost that restarts that
+# same getty is a deadlock: the start job waits for this unit to finish stopping,
+# and the stop waits for ExecStopPost. Seen on hardware as "State 'stop-post'
+# timed out. Terminating." after 90s, panel frozen on "press any key" throughout.
+grep -q '^Conflicts=' "$UNIT" \
+    && bad "Conflicts= is back - it deadlocks against the ExecStopPost getty restart" \
+    || ok "no Conflicts= (the launcher stops the getty explicitly instead)"
 grep -q '^ExecStart=/usr/local/lib/cz-wavemon-run$' "$UNIT" \
     && ok "ExecStart matches the installed helper" || bad "ExecStart path wrong"
 grep -q '^ExecStopPost=/usr/local/lib/cz-wavemon-restore$' "$UNIT" \

@@ -17,8 +17,16 @@
 # ExecStopPost.
 set -u
 
-if ! sudo systemctl start cz-wavemon.service; then
+# Stop the monitor's login prompt first: it owns tty2 and this unit needs the
+# terminal. Both steps go through one sudo so the user is prompted once, and the
+# getty is put back if the start fails - otherwise a refused sudo or a failed unit
+# leaves the monitor with nothing on it.
+#
+# The unit deliberately does NOT declare Conflicts=getty@tty2: that deadlocks
+# against ExecStopPost, which restarts this same getty. See the unit's comment.
+if ! sudo sh -c 'systemctl stop getty@tty2.service && systemctl start cz-wavemon.service'; then
     echo "cz-wifi-monitor: could not start cz-wavemon.service" >&2
+    sudo systemctl start getty@tty2.service 2>/dev/null || true
     sleep 2
     exit 1
 fi
