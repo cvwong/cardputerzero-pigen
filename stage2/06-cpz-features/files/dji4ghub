@@ -1,0 +1,3 @@
+#!/bin/sh
+# Thin launcher for the vendored dj4ghub toolkit (see dji4ghub-src/UPSTREAM).
+exec /usr/bin/python3 /opt/dji4g-hub/dji4ghub.py "$@"

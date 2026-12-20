@@ -1,0 +1,20 @@
+dji4g — vendored source provenance
+==================================
+
+Upstream  https://github.com/flxxyz/dji-4g-modem
+Commit    b90d5fac2f84ac031ffd14ed7c1f3206a5c0f63c
+Date      2026-09-20T14:28:35Z
+Version   2.0.0
+License   MIT, (c) 2026 flxxyz — see LICENSE
+
+Files taken from that commit (sha256 of the files AS SHIPPED HERE):
+
+  dji4g     530cffe20af3b5df742a9741cb2ded5dbeffe2dfa8926e9910bdcfdcecea5240  verbatim upstream
+  LICENSE   d5cc4e65a7b0ab95080cf8b0f89b61459a57f765dfdbbad619de40fb7ec29a7c  verbatim
+
+The copy is verbatim here; 01-run.sh applies dj4ghub's patch_dji4g_source to
+the installed file at build time. That is the same patch dj4ghub's own
+installer applies: AT-port scan order plus single-fd AT/SMS helpers (markers
+DJI4GHUB_AT_PORT_ORDER, DJI4GHUB_AT_HELPER, DJI4GHUB_SMS_HELPER). The build
+fails if a re-vendored dji4g no longer carries those markers, and
+tests/cz-dji4ghub.sh checks the patch applies and the result parses.

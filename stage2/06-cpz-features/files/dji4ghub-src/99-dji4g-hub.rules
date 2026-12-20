@@ -1,0 +1,2 @@
+# dj4ghub: expose the DJI 4G module's AT ports without running dji4g connect
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="2ca3", ATTR{idProduct}=="4006", RUN+="/bin/sh -c 'modprobe option; echo 2ca3 4006 ff > /sys/bus/usb-serial/drivers/option1/new_id'"

@@ -34,3 +34,14 @@ netcat-openbsd
 # grant, see files/cz-recon-src/UPSTREAM. libcap2-bin (setcap) is already present
 # via the base system.
 nmap
+# dj4ghub's CLI runtime. curl and usbutils already come from
+# stage2/01-sys-tweaks and network-manager from stage2/02-net-tweaks; these are
+# the rest of the menu front-end's dependency list. isc-dhcp-client supplies the
+# dhclient dji4g uses to lease usb0, and dnsmasq-base/nftables are what
+# NetworkManager's shared mode needs for the hotspot entry. ModemManager stays
+# purged (modemmanager- in stage2/01-sys-tweaks): it grabs the dongle's AT ports
+# that dji4g needs.
+socat
+isc-dhcp-client
+dnsmasq-base
+nftables

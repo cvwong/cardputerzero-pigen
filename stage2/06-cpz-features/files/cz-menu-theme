@@ -338,7 +338,8 @@ main_screen() {
     row2 4 "Recorder" 8 "Network"
     row2 9 "Files"  0 "Logout"
     bsep
-    brow "  press a number to select" "${DIM}  press a number to select${R}"
+    brow "  press a number, or d for DJI 4G" \
+         "${DIM}  press a number, or d for DJI 4G${R}"
     bbot
 }
 
@@ -359,6 +360,7 @@ while :; do
       7) clear; tmux -f /etc/cz-tmux.conf new-session -A -s main ;;
       8) m_network ;;
       9) need cz-files && cz-files ;;
+      d|D) need dji4ghub && dji4ghub compact ;;  # DJI4GHUB_LAUNCHER
       0) do_logout ;;
     esac
 done

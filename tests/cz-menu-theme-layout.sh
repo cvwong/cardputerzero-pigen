@@ -161,5 +161,16 @@ printf 'n'  | ask "Q?" >/dev/null; r3=$?
 printf '\n' | ask "Q?" >/dev/null; r4=$?
 beh=0; [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 1 ] && [ "$r4" = 1 ] || beh=1
 echo "ask accepts y/Y only (y=$r1 Y=$r2 n=$r3 enter=$r4): $([ $beh = 0 ] && echo OK || echo FAIL)"
+# All ten digit keys are taken, so DJI 4G gets `d`. It has no item row of its
+# own (the hint line advertises it), which keeps the main screen at 12 rows.
+# Require both sides of the contract plus the marker dj4ghub's installer looks
+# for: without it, that installer would add a second d|D) branch.
+dj=0
+case "$main_s" in *"d for DJI 4G"*) ;; *) dj=1; echo "  !! main hint does not advertise d for DJI 4G";; esac
+grep -qE '^      d\|D\) need dji4ghub && dji4ghub compact' "$SRC" \
+    || { dj=1; echo "  !! main loop has no d|D) branch running dji4ghub compact"; }
+grep -q 'DJI4GHUB_LAUNCHER' "$SRC" \
+    || { dj=1; echo "  !! launcher lacks the DJI4GHUB_LAUNCHER marker"; }
+echo "DJI 4G key advertised in the hint and dispatched: $([ $dj = 0 ] && echo OK || echo FAIL)"
 echo
-if [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$s" = 0 ] && [ "$d" = 0 ] && [ "$c" = 0 ] && [ "$n" = 0 ] && [ "$e" = 0 ] && [ "$beh" = 0 ] && [ "$st" = 0 ] && [ "$bind" = 0 ] && [ "$sig" = 0 ] && [ "$pair" = 0 ]; then echo "LAYOUT OK"; else echo "LAYOUT PROBLEM"; exit 1; fi
+if [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$s" = 0 ] && [ "$d" = 0 ] && [ "$c" = 0 ] && [ "$n" = 0 ] && [ "$e" = 0 ] && [ "$beh" = 0 ] && [ "$st" = 0 ] && [ "$bind" = 0 ] && [ "$sig" = 0 ] && [ "$pair" = 0 ] && [ "$dj" = 0 ]; then echo "LAYOUT OK"; else echo "LAYOUT PROBLEM"; exit 1; fi

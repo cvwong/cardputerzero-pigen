@@ -189,6 +189,57 @@ ln -sfn /usr/bin/nmap "${ROOTFS_DIR}/usr/lib/cybervaras-recon/nmap-cap"
 # (it requires uid 0) and the drop applies only to capsh-wrapped chroot commands.
 /usr/sbin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip "${ROOTFS_DIR}/usr/bin/nmap"
 /usr/sbin/getcap "${ROOTFS_DIR}/usr/bin/nmap"
+# DJI 4G dongle manager (dj4ghub): single-file Python front end plus the
+# upstream dji4g backend it drives. Both are vendored (see
+# files/dji4ghub-src/UPSTREAM and files/dji4g-src/UPSTREAM for the pinned
+# commits and licences) and installed at the paths dj4ghub's own installer
+# uses, so a later `dji4ghub install` recognises the deployed copy instead of
+# duplicating it. The launcher's DJI 4G entry (key d) runs `dji4ghub compact`.
+install -D -m 0755 files/dji4ghub "${ROOTFS_DIR}/usr/local/bin/dji4ghub"
+install -D -m 0755 files/dji4ghub-src/dji4ghub.py \
+  "${ROOTFS_DIR}/opt/dji4g-hub/dji4ghub.py"
+install -D -m 0644 files/dji4ghub-src/UPSTREAM "${ROOTFS_DIR}/opt/dji4g-hub/UPSTREAM"
+install -D -m 0644 files/dji4ghub-src/LICENSE  "${ROOTFS_DIR}/opt/dji4g-hub/LICENSE"
+install -D -m 0755 files/dji4g-src/dji4g "${ROOTFS_DIR}/usr/local/bin/dji4g"
+install -D -m 0644 files/dji4g-src/UPSTREAM "${ROOTFS_DIR}/usr/local/lib/dji4g/UPSTREAM"
+install -D -m 0644 files/dji4g-src/LICENSE  "${ROOTFS_DIR}/usr/local/lib/dji4g/LICENSE"
+# Expose the module's AT ports on every boot. Without this dji4g only registers
+# 2ca3:4006 with the option driver during `dji4g connect`, so a fresh boot has
+# no /dev/ttyUSB* for status, APN detection or first-time ECM setup.
+install -D -m 0644 files/dji4ghub-src/99-dji4g-hub.rules \
+  "${ROOTFS_DIR}/etc/udev/rules.d/99-dji4g-hub.rules"
+# Apply the same dji4g source patches dj4ghub's installer applies on the device
+# (AT-port scan order and single-fd AT/SMS helpers). Doing it at build time
+# means the shipped backend already has them. patch_dji4g_source is idempotent;
+# fail the build rather than ship an unpatched backend if a re-vendored dji4g
+# is not recognised.
+on_chroot << 'CHROOT'
+python3 - <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+spec = importlib.util.spec_from_file_location(
+    "dji4ghub", "/opt/dji4g-hub/dji4ghub.py")
+mod = importlib.util.module_from_spec(spec)
+sys.modules["dji4ghub"] = mod
+sys.dont_write_bytecode = True   # keep __pycache__ out of the rootfs
+spec.loader.exec_module(mod)
+
+path = pathlib.Path("/usr/local/bin/dji4g")
+source = path.read_text(encoding="utf-8")
+patched = mod.patch_dji4g_source(source)
+missing = [m for m in (mod.DJI4G_PATCH_MARKER, mod.DJI4G_HELPER_MARKER,
+                       mod.DJI4G_SMS_MARKER) if m not in patched]
+if missing:
+    raise SystemExit("dji4g not recognised by dj4ghub's patch (missing "
+                     + ", ".join(missing) + "); re-vendor dji4g and dj4ghub "
+                     "together")
+if patched != source:
+    path.write_text(patched, encoding="utf-8")
+path.chmod(0o755)
+PY
+CHROOT
 # The wavemon-on-tty2 monitor is retired: a curses app bound to a terminal the
 # menu does not own put all its behaviour in VT/getty plumbing, and it never
 # became reliable. cz-recon replaces it as a plain console child of the menu.

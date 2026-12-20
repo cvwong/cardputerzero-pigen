@@ -1,0 +1,31 @@
+dj4ghub — vendored source provenance
+====================================
+
+Upstream  https://github.com/cvwong/dj4ghub
+Commit    d6c045ab23bb63f44ac609109f9ed3c8d2d3a145
+Date      2026-12-20T07:36:30+08:00
+Version   2.8.0
+License   MIT, (c) 2026 cvwong — see LICENSE
+
+Files taken from that commit (sha256 of the files AS SHIPPED HERE):
+
+  dji4ghub.py  16923a35b0d837c19b76e29ad10a511cb413b7dce0473b259734c8680cb41790  verbatim
+  LICENSE      0dabdcd5266e4f19ff47489154ee93cbc07e2efc6db06cd8520cbb53d44e4d3f  verbatim
+
+Layout
+------
+Installed the way the project's own installer does it:
+
+  /opt/dji4g-hub/dji4ghub.py    the single-file toolkit
+  /usr/local/bin/dji4ghub       wrapper (files/dji4ghub)
+  /etc/udev/rules.d/99-dji4g-hub.rules
+                                AT-port rule (99-dji4g-hub.rules here)
+
+The launcher entry in cz-menu-theme (key d) calls `dji4ghub compact`. It already
+carries the DJI4GHUB_LAUNCHER marker, so `dji4ghub install --target
+cardputer-zero` recognises it and does not patch the launcher a second time.
+
+The backend is the separate upstream dji4g project; see
+../dji4g-src/UPSTREAM. Its runtime packages (socat, isc-dhcp-client,
+dnsmasq-base, nftables) are declared in 00-packages; curl and usbutils already
+come from stage2/01-sys-tweaks, NetworkManager from stage2/02-net-tweaks.
