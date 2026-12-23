@@ -15,6 +15,20 @@ Files taken from that commit (sha256 of the files AS SHIPPED HERE):
 The copy is verbatim here; 01-run.sh applies dj4ghub's patch_dji4g_source to
 the installed file at build time. That is the same patch dj4ghub's own
 installer applies: AT-port scan order plus single-fd AT/SMS helpers (markers
-DJI4GHUB_AT_PORT_ORDER, DJI4GHUB_AT_HELPER, DJI4GHUB_SMS_HELPER). The build
-fails if a re-vendored dji4g no longer carries those markers, and
-tests/cz-dji4ghub.sh checks the patch applies and the result parses.
+DJI4GHUB_AT_PORT_ORDER, DJI4GHUB_AT_HELPER, DJI4GHUB_SMS_HELPER).
+
+Two guards cover a re-vendor, and they prove different things:
+
+  * the BUILD fails if the patch stops producing those markers - 01-run.sh
+    imports dj4ghub in the chroot, patches the installed dji4g and raises
+    SystemExit when a marker is missing;
+  * tests/cz-dji4ghub.sh pins this blob by sha256 and greps STATICALLY for the
+    three anchors the patch's regexes match on: `find_at_port() {` together
+    with its `for port in /dev/ttyUSB*; do` loop, `_at_send_raw() {` and
+    `_at_send_sms() {`. A re-vendored dji4g that the patch would silently
+    no-op on therefore fails the suite before a build is ever started.
+
+The test deliberately does not execute the vendored Python or the patched shell
+to check the result parses - that is the same rule tests/cz-recon.sh follows,
+so freshly vendored code never runs on the build host. The claim belongs to the
+build guard above, which does run the patch, in the arm64 chroot.

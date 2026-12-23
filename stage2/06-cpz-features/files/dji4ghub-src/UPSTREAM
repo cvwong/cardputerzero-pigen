@@ -9,8 +9,52 @@ License   MIT, (c) 2026 cvwong — see LICENSE
 
 Files taken from that commit (sha256 of the files AS SHIPPED HERE):
 
-  dji4ghub.py  16923a35b0d837c19b76e29ad10a511cb413b7dce0473b259734c8680cb41790  verbatim
+  dji4ghub.py  b4f42fa620188bd8e683b9c9f39f9f67d5f12a1386cd73dabb28d27dbff3af6f  LOCALLY PATCHED
   LICENSE      0dabdcd5266e4f19ff47489154ee93cbc07e2efc6db06cd8520cbb53d44e4d3f  verbatim
+
+dji4ghub.py's upstream blob was 16923a35b0d837c19b76e29ad10a511cb413b7dce0473b259734c8680cb41790.
+
+Local patch to dji4ghub.py
+--------------------------
+One change, in three places: the menus give `connect` and `debug connectivity`
+their own command timeouts. Everything else in the file is upstream verbatim.
+
+Upstream ran every menu key through run_dji4g's default `timeout=60`. Both of
+these keys legitimately take longer than that on a working setup, and the
+vendored dji4g is what sets the floor:
+
+  key 1  `connect --route --no-reconnect` - module load sleeps, an AT port
+         probe per /dev/ttyUSB*, PDP activation, then a dhclient lease on the
+         ECM interface (tens of seconds when the module gets no offer), a
+         `ping -c 2 -W 3` and a `curl --connect-timeout 5` public-IP probe.
+  key 7  `debug connectivity` - a 15-step end-to-end sweep that repeats the
+         same ECM/DHCP/route bring-up and adds seven AT exchanges.
+
+Worst cases measured from the vendored source are ~85 s (key 1) and ~100 s
+(key 7), so KEY_TIMEOUTS gives them 180 s and 240 s - about 2x headroom, still
+bounded. Every other key keeps the 60 s default; SMS (key 6) is bounded by
+dji4g's own 15 s AT timeout and does not need more.
+
+This was not only a cosmetic "command timed out (60s)" on the panel. run() uses
+subprocess.run(timeout=...), which kills the direct child - sudo - while the
+root-owned dji4g underneath it keeps running, so an aborted diagnostic could
+still be reconfiguring the module after the menu had moved on.
+
+KEY_TIMEOUT_HINTS adds one line under the "--- Executing ---" banner for those
+two keys, because the panel shows no progress while the child runs. Both hints
+are <= 42 columns against the 53-column console. Nothing else about the screens
+changed: the compact card is still 13 rows by 53 columns.
+
+Ctrl-C remains a clean abort and is the reason the patch does not touch process
+groups: nothing here calls setsid, so SIGINT still reaches the whole foreground
+process group - dji4ghub, sudo and dji4g together. Putting the child in its own
+session to make a timeout kill it reliably would have broken sudo's password
+prompt instead, since a background process group cannot read the terminal.
+
+The patch carries LOCAL PATCH comments at all three sites. tests/cz-dji4ghub.sh
+pins the patched blob and asserts both menus pass key_timeout() and that the
+60 s default is gone from those two call sites, so re-vendoring upstream
+dji4ghub.py cannot silently undo it.
 
 Layout
 ------

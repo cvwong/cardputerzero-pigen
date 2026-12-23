@@ -100,6 +100,33 @@ APN_EXAMPLES = (
 # one-shot from the UI; the watchdog can be started from a shell when wanted.
 CONNECT_ARGS = ["connect", "--route", "--no-reconnect"]
 
+# LOCAL PATCH (CardputerZero): per-key timeouts for the two long actions.
+# Upstream ran every menu key through run_dji4g's 60 s default, which a working
+# setup can exceed. `connect --route --no-reconnect` ends in a dhclient lease
+# (tens of seconds when the module has no offer), a `ping -c 2 -W 3` and a
+# `curl --connect-timeout 5` probe; `debug connectivity` is a 15-step sweep that
+# repeats the same bring-up. Measured worst cases from the vendored dji4g are
+# ~85 s and ~100 s, so these leave roughly 2x headroom while still bounding the
+# wait. A 60 s timeout did not just print "command timed out": subprocess.run
+# killed sudo and left the root-owned dji4g running underneath it.
+# Nothing here changes the process group, so Ctrl-C still delivers SIGINT to the
+# whole foreground group - dji4ghub, sudo and dji4g - and aborts a long run.
+DEFAULT_KEY_TIMEOUT = 60.0
+KEY_TIMEOUTS: dict[str, float] = {"1": 180.0, "7": 240.0}
+KEY_TIMEOUT_HINTS: dict[str, str] = {
+    "1": "(up to a minute; Ctrl-C aborts)",
+    "7": "(15 steps, several minutes; Ctrl-C aborts)",
+}
+
+
+def key_timeout(key: str) -> float:
+    return KEY_TIMEOUTS.get(key, DEFAULT_KEY_TIMEOUT)
+
+
+def key_timeout_hint(key: str) -> str | None:
+    return KEY_TIMEOUT_HINTS.get(key)
+
+
 ICON_SVG = """\
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <!-- Rounded rectangle background -->
@@ -1662,8 +1689,13 @@ def compact_menu(apn: str | None = None) -> int:
                 "7": ["debug", "connectivity"],
             }[key]
             out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
+            # LOCAL PATCH (CardputerZero): see KEY_TIMEOUTS. The panel cannot show
+            # progress while the child runs, so say how long it may take.
+            hint = key_timeout_hint(key)
+            if hint:
+                out.write(hint + "\n")
             out.flush()
-            result = run_dji4g(args)
+            result = run_dji4g(args, timeout=key_timeout(key))
             out.write((result.out.strip() or "(no output)") + "\n")
             out.flush()
             wait_key()
@@ -1800,7 +1832,11 @@ def menu_loop(apn: str | None = None) -> int:
                 "7": ["debug", "connectivity"],
             }[choice]
             print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
-            result = run_dji4g(args)
+            # LOCAL PATCH (CardputerZero): see KEY_TIMEOUTS.
+            hint = key_timeout_hint(choice)
+            if hint:
+                print(hint)
+            result = run_dji4g(args, timeout=key_timeout(choice))
             print(result.out.strip() or "(no output)")
             print("---------------------------------")
             _pause()
