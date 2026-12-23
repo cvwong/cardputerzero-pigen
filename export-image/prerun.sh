@@ -36,7 +36,18 @@ ALIGN="$((8 * 1024 * 1024))"
 # some overhead (since actual space usage is usually rounded up to the
 # filesystem block size) and gives some free space on the resulting
 # image.
-ROOT_MARGIN="$(echo "($ROOT_SIZE * 0.2 + 200 * 1024 * 1024) / 1" | bc)"
+#
+# 200 MiB was not enough, because 02-set-sources runs a full dist-upgrade
+# INSIDE this already-fixed-size image. Measured from the 2026-12-24 failure:
+# 69 upgraded + 2 new packages, 209 MB of .debs held in /var/cache/apt/archives
+# for the whole unpack (apt-get clean only runs afterwards), plus dpkg's
+# .dpkg-new duplicate of every file it replaces - mesa-vulkan-drivers alone is
+# 128 MiB installed. The old margin left ~619 MiB and the run ENOSPC'd writing
+# libvulkan_radeon.so.dpkg-new. ROOT_SIZE is also measured with --apparent-size,
+# so block rounding eats further into the margin. 800 MiB covers the archives,
+# the largest duplicate and that slack. The raw .img grows by the difference;
+# bmap flashing only writes used blocks and first-boot resize absorbs the rest.
+ROOT_MARGIN="$(echo "($ROOT_SIZE * 0.2 + 800 * 1024 * 1024) / 1" | bc)"
 
 BOOT_PART_START=$((ALIGN))
 BOOT_PART_SIZE=$(((BOOT_SIZE + ALIGN - 1) / ALIGN * ALIGN))
