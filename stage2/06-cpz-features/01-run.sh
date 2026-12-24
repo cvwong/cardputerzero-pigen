@@ -226,6 +226,8 @@ import importlib.util
 import pathlib
 import sys
 
+SBIN_MARKER = "# CZ_SBIN_PATH"
+
 spec = importlib.util.spec_from_file_location(
     "dji4ghub", "/opt/dji4g-hub/dji4ghub.py")
 mod = importlib.util.module_from_spec(spec)
@@ -242,6 +244,26 @@ if missing:
     raise SystemExit("dji4g not recognised by dj4ghub's patch (missing "
                      + ", ".join(missing) + "); re-vendor dji4g and dj4ghub "
                      "together")
+
+# Our one addition, applied AFTER dj4ghub's patch so it cannot disturb the
+# regexes that patch matches on. dji4g picks its DHCP client with a bare
+# `command -v dhclient`, and dhclient lives in /usr/sbin - which a login shell
+# does not have on PATH. Run straight from SSH it therefore exits 4 with
+# "ERROR: DHCP client required" even though isc-dhcp-client is installed. The
+# menu never hits this (dji4ghub escalates through sudo, whose secure_path
+# includes /usr/sbin), but a direct invocation is a confusing dead end. cz-eth
+# solves the same trap the same way, by setting PATH itself. Prepend rather than
+# replace so a caller's own PATH survives - cz-eth documents why a hardcoded
+# PATH is hostile to test mocks - and guard the empty case, because a trailing
+# colon would put the current directory on PATH.
+if SBIN_MARKER not in patched:
+    lines = patched.split("\n")
+    if not lines or not lines[0].startswith("#!"):
+        raise SystemExit("dji4g has no shebang; cannot insert the PATH line")
+    lines.insert(1, 'PATH="/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"  '
+                    + SBIN_MARKER)
+    patched = "\n".join(lines)
+
 if patched != source:
     path.write_text(patched, encoding="utf-8")
 path.chmod(0o755)

@@ -216,5 +216,54 @@ grep -qF '_at_send_raw' "$BACK_SRC/UPSTREAM" \
     && ok "dji4g UPSTREAM describes what the test actually proves" \
     || bad "dji4g UPSTREAM no longer matches what this test checks"
 
+echo "=== the /usr/sbin PATH fix (CZ_SBIN_PATH) ==="
+# dji4g picks its DHCP client with a bare `command -v dhclient`, and dhclient is
+# /usr/sbin/dhclient - which a login shell does not have on PATH. Run straight
+# from SSH it exits 4 with "ERROR: DHCP client required" even though
+# isc-dhcp-client is installed. Measured on the device 2026-12-24: rc=4 without
+# the line, rc=0 "dji4g v2.0.0" with it, under the same login PATH.
+grep -qF 'SBIN_MARKER = "# CZ_SBIN_PATH"' "$INSTALL" \
+    && ok "01-run.sh inserts a marked PATH line into the installed dji4g" \
+    || bad "the CZ_SBIN_PATH insertion is gone: dji4g from a login shell exits 4"
+grep -qF 'PATH="/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"' "$INSTALL" \
+    && ok "it prepends the sbin dirs, keeping the caller's PATH" \
+    || bad "the inserted line no longer prepends, or lost \${PATH:+:\$PATH}"
+grep -qF '${PATH:+:$PATH}' "$INSTALL" \
+    && ok "an empty PATH cannot leave a trailing colon (which would mean cwd)" \
+    || bad "the empty-PATH guard is gone"
+grep -qF 'if SBIN_MARKER not in patched:' "$INSTALL" \
+    && ok "the insertion is idempotent" \
+    || bad "the insertion is unguarded - a re-run would stack PATH lines"
+grep -qF 'lines[0].startswith("#!")' "$INSTALL" \
+    && ok "it refuses to insert if the shebang is missing" \
+    || bad "no shebang guard: the PATH line could land above the shebang"
+PL=$(grep -n 'patched = mod.patch_dji4g_source(source)' "$INSTALL" | head -1 | cut -d: -f1)
+SL=$(grep -n 'if SBIN_MARKER not in patched:' "$INSTALL" | head -1 | cut -d: -f1)
+if [ -n "$PL" ] && [ -n "$SL" ] && [ "$PL" -lt "$SL" ]; then
+    ok "inserted after dj4ghub's patch (line $PL < $SL), so its regexes are undisturbed"
+else
+    bad "ordering wrong (patch at ${PL:-none}, insert at ${SL:-none})"
+fi
+grep -qF 'CZ_SBIN_PATH' "$BACK_SRC/UPSTREAM" \
+    && ok "dji4g UPSTREAM documents the addition" \
+    || bad "dji4g UPSTREAM does not mention CZ_SBIN_PATH"
+# Simulate the insertion and parse the result. `bash -n` only parses; it does
+# not execute the vendored script, so the no-execution rule still holds.
+tmp=$(mktemp)
+{ head -1 "$BACK_SRC/dji4g"
+  printf '%s\n' 'PATH="/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"  # CZ_SBIN_PATH'
+  tail -n +2 "$BACK_SRC/dji4g"; } > "$tmp"
+if bash -n "$tmp" 2>/dev/null; then ok "the inserted line leaves dji4g parseable"
+else bad "the insertion produces a script bash cannot parse"; fi
+[ "$(head -1 "$tmp")" = '#!/usr/bin/env bash' ] \
+    && [ "$(sed -n 2p "$tmp" | grep -c 'CZ_SBIN_PATH')" = 1 ] \
+    && ok "the line lands on line 2, directly under the shebang" \
+    || bad "the simulated insertion is not directly under the shebang"
+rm -f "$tmp"
+# The vendored blob itself must stay untouched - the fix belongs to the build.
+grep -qF 'CZ_SBIN_PATH' "$BACK_SRC/dji4g" \
+    && bad "the vendored blob was edited; the fix belongs in 01-run.sh only" \
+    || ok "the vendored dji4g blob is still pristine (the pin above proves it)"
+
 echo
 if [ "$fail" = 0 ]; then echo "DJI4GHUB INTEGRATION OK"; else echo "DJI4GHUB INTEGRATION PROBLEM"; exit 1; fi

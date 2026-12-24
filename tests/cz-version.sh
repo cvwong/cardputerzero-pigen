@@ -112,11 +112,14 @@ echo "=== no live reference to the retired v5 name ==="
 # Comments legitimately keep the old name as a record (build.sh's collision
 # note, cz-image-naming.sh's header), so strip them before asserting. docs/ is
 # excluded wholesale: those are dated verification records that must keep naming
-# the exact artifact they checked.
-stale=$( cd "$REPO" && git grep -n 'cardputerzero-v5-console' -- . ':(exclude)docs/*' \
+# the exact artifact they checked. This file is excluded too, because its own
+# grep pattern and PASS message contain the literal - a self-match that only
+# appeared once the test became tracked, since git grep searches tracked files.
+stale=$( cd "$REPO" && git grep -n 'cardputerzero-v5-console' -- . \
+           ':(exclude)docs/*' ':(exclude)tests/cz-version.sh' \
          | grep -vE ':[0-9]+:[[:space:]]*#' | grep -vE '^[^:]+:[0-9]+:#' || true )
 if [ -z "$stale" ]; then
-    ok "outside docs/, only comments mention cardputerzero-v5-console"
+    ok "outside docs/, only comments mention the retired v5 name"
 else
     bad "live references to the retired name remain:"
     printf '%s\n' "$stale" | head -5 | sed 's/^/      /'

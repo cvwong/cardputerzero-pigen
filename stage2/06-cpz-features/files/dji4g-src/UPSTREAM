@@ -17,6 +17,36 @@ the installed file at build time. That is the same patch dj4ghub's own
 installer applies: AT-port scan order plus single-fd AT/SMS helpers (markers
 DJI4GHUB_AT_PORT_ORDER, DJI4GHUB_AT_HELPER, DJI4GHUB_SMS_HELPER).
 
+Pin re-verified against upstream 2026-12-24: `git ls-remote
+https://github.com/flxxyz/dji-4g-modem` reports master HEAD == b90d5fa, which is
+this pin with nothing past it, and the tag v2.0.0 is present. The `dji4g` file at
+that commit hashes to 530cffe2... - byte-identical to the blob pinned above.
+
+The installed file differs from this blob in exactly two ways: dj4ghub's three
+patches, plus ONE addition of our own, applied after them so it cannot disturb
+the regexes they match on. A line is inserted directly below the shebang:
+
+    PATH="/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"  # CZ_SBIN_PATH
+
+dji4g picks its DHCP client with a bare `command -v dhclient`, and dhclient is
+/usr/sbin/dhclient - which a login shell does not have on PATH (the device's is
+/usr/local/bin:/usr/bin:/bin:/usr/games). Run straight from SSH the script
+therefore exits 4 with "ERROR: DHCP client required" even though
+isc-dhcp-client is installed and working. The panel menu never hit this, because
+dji4ghub escalates through sudo and sudo's secure_path includes /usr/sbin, but a
+direct invocation was a confusing dead end that read like a missing package.
+
+cz-eth solves the same trap the same way, by setting PATH itself rather than
+trusting the caller. This prepends instead of replacing so a caller's own PATH
+survives - cz-eth documents why a hardcoded PATH is hostile to test mocks - and
+${PATH:+:$PATH} keeps a trailing colon, which would put the current directory on
+PATH, from appearing when PATH is empty.
+
+Verified on the device 2026-12-24 with PATH=/usr/local/bin:/usr/bin:/bin:/usr/games:
+the installed script gives rc=4 "ERROR: DHCP client required", a copy carrying
+this line gives rc=0 "dji4g v2.0.0", and with an empty incoming PATH the line
+yields exactly /usr/local/sbin:/usr/sbin:/sbin with no trailing colon.
+
 Two guards cover a re-vendor, and they prove different things:
 
   * the BUILD fails if the patch stops producing those markers - 01-run.sh
