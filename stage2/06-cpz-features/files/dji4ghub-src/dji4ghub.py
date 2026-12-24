@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.10.2"
+__version__ = "2.10.3"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -113,23 +113,26 @@ CONNECT_ARGS = ["connect", "--route", "--no-reconnect"]
 CONNECT_TIMEOUT = 180
 DIAGNOSTIC_TIMEOUT = 240
 
-# LOCAL PATCH (CardputerZero): progress hints for the two long-running dji4g
-# actions. Upstream 2.10.2 owns the CONNECT_TIMEOUT (180 s) and
-# DIAGNOSTIC_TIMEOUT (240 s) ceilings and wires them through the compact menu,
-# both text menus and the GUI; this patch only adds the hint lines the console
-# panel and text menu show while those commands run. It does not touch the
-# timeout values.
-LONG_ACTION_HINTS = (
-    (["connect"], "(up to a minute; Ctrl-C aborts)"),
-    (["debug", "connectivity"], "(15 steps, several minutes; Ctrl-C aborts)"),
-)
+# Neither menu can show progress while the child runs, so a silent three-minute
+# wait reads as a freeze and invites someone to pull power mid-configuration.
+# The two long actions therefore announce themselves on one line under the
+# "--- Executing ---" banner. Kept short: the compact card targets a 53-column
+# console, and the hint is written on its own line.
+CONNECT_HINT = "(up to a minute; Ctrl-C aborts)"
+DIAGNOSTIC_HINT = "(15 steps, several minutes; Ctrl-C aborts)"
 
 
-def action_timeout_hint(args):
+def action_hint(args) -> str | None:
+    """Note for the actions whose wait is long enough to look like a hang.
+
+    Keyed on the argument vector like the timeouts, so it keeps working when the
+    menus are regrouped and the dispatching function never sees the key pressed.
+    """
     head = list(args)
-    for prefix, hint in LONG_ACTION_HINTS:
-        if head[:len(prefix)] == prefix:
-            return hint
+    if head[:1] == ["connect"]:
+        return CONNECT_HINT
+    if head[:2] == ["debug", "connectivity"]:
+        return DIAGNOSTIC_HINT
     return None
 
 ICON_SVG = """\
@@ -2017,8 +2020,7 @@ def compact_menu(apn: str | None = None) -> int:
 
     def run_dji4g_action(args: list[str], timeout: float = 20) -> None:
         out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
-        # LOCAL PATCH (CardputerZero): see LONG_ACTION_HINTS.
-        hint = action_timeout_hint(args)
+        hint = action_hint(args)
         if hint:
             out.write(hint + "\n")
         out.flush()
@@ -2187,8 +2189,7 @@ def _submenu_header(title: str, status: str | None = None) -> None:
 
 def _text_run_dji4g(args, timeout: float = 20) -> None:
     print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
-    # LOCAL PATCH (CardputerZero): see LONG_ACTION_HINTS.
-    hint = action_timeout_hint(args)
+    hint = action_hint(args)
     if hint:
         print(hint)
     result = run_dji4g(args, timeout=timeout)

@@ -7,10 +7,13 @@
 # run on the build host silently). The front end's own behaviour is covered by
 # dj4ghub's test suite; this test guards the image-side contract.
 #
-# dji4ghub.py is LOCALLY PATCHED (progress hints for the two long dji4g
-# actions), so the pin below is the patched blob and one section asserts the
-# patch itself - the same arrangement tests/cz-recon.sh uses for i18n.py.
-# dji4g stays verbatim here and is patched at build time by 01-run.sh.
+# Both vendored files are upstream VERBATIM. dji4ghub.py carried a LOCAL PATCH
+# for the two long dji4g actions through 2.8.0 and 2.10.0; both halves were
+# fixed upstream - the timeouts in ce58809 (2.10.2) and the "this may take a
+# while" hints in 591f773 (2.10.3) - and the patch retired. One section below
+# asserts the timeouts and the hints are still there as upstream's own constants,
+# and that no local divergence has crept back in. dji4g is verbatim here too and
+# is patched at build time by 01-run.sh.
 # Run: bash tests/cz-dji4ghub.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -40,21 +43,19 @@ check_sha() { # check_sha <dir> <file> <want>
     [ "$got" = "$3" ] && ok "$2 matches the pinned blob" \
         || bad "$2 does not match the pin (got ${got:-missing})"
 }
-DJI4GHUB_COMMIT=ce58809016fa4b4860cd2c42a78d8a32935eb183
+DJI4GHUB_COMMIT=591f77363277075feb106f1ae5ea74b7d39edefb
 DJI4G_COMMIT=b90d5fac2f84ac031ffd14ed7c1f3206a5c0f63c
-# dji4ghub.py is LOCALLY PATCHED, not upstream verbatim: the two long menu
-# actions print a progress hint (see the patch section below and UPSTREAM).
-# The 180 s / 240 s timeout policy itself is upstream 2.10.2. This pin is the
-# PATCHED blob, so it still catches any later accidental edit or re-vendor.
-# Upstream 2.10.2's blob is 68214bf2b4f1...2791; the 2.10.0 that this replaces
-# used upstream blob f8937397c649...e4eda8 and patched blob b89ec9b8...cb5478.
-check_sha "$APP_SRC"  dji4ghub.py d73ccc2d8290dba12b4299fe6425803770c08eeb608142fa4ab66ffc5a39061b
+# Both pins are upstream VERBATIM blobs. dji4ghub.py's earlier locally patched
+# blobs were b89ec9b870f10336753597fcf9439abbd524d444ab216414de4a5b4351cb5478
+# (2.10.0, shipped in images ed84bbf and 8856a41) and b4f42fa620188bd8...bff3af6f
+# (2.8.0, shipped in image 9835336); both patches are upstream now.
+check_sha "$APP_SRC"  dji4ghub.py ee30556296a2623ec4bfc64ea7ff158d9891f81bd4bf8a2da839646e631c68a7
 check_sha "$APP_SRC"  LICENSE     0dabdcd5266e4f19ff47489154ee93cbc07e2efc6db06cd8520cbb53d44e4d3f
 check_sha "$BACK_SRC" dji4g       530cffe20af3b5df742a9741cb2ded5dbeffe2dfa8926e9910bdcfdcecea5240
 check_sha "$BACK_SRC" LICENSE     d5cc4e65a7b0ab95080cf8b0f89b61459a57f765dfdbbad619de40fb7ec29a7c
-grep -qF '__version__ = "2.10.2"' "$APP_SRC/dji4ghub.py" \
-    && ok "the front end is the pinned 2.10.2" \
-    || bad "dji4ghub.py is not 2.10.2 - UPSTREAM's commit and this file disagree"
+grep -qF '__version__ = "2.10.3"' "$APP_SRC/dji4ghub.py" \
+    && ok "the front end is the pinned 2.10.3" \
+    || bad "dji4ghub.py is not 2.10.3 - UPSTREAM's commit and this file disagree"
 grep -qF "$DJI4GHUB_COMMIT" "$APP_SRC/UPSTREAM" \
     && ok "dj4ghub UPSTREAM records the pinned commit" \
     || bad "dj4ghub UPSTREAM does not name $DJI4GHUB_COMMIT"
@@ -79,19 +80,23 @@ grep -qF 'd|D) need dji4ghub && dji4ghub compact' "$APP_SRC/dji4ghub.py" \
     && ok "dji4ghub's own patch adds the d key we ship" \
     || bad "dji4ghub no longer adds the expected d key entry"
 
-echo "=== upstream timeout policy and local hints (LOCAL PATCH) ==="
-# Upstream 2.10.2 owns the long-action ceilings. Keep both the upstream
-# values/wiring and the local progress hints pinned: a re-vendor must not
-# silently drop either.
+echo "=== the long-action timeouts are upstream now (patch retired) ==="
+# 2.8.0 and 2.10.0 ran every menu action through run_dji4g's 60 s default, which
+# is below what `connect` (~85 s worst case: dhclient lease, ping, curl probe)
+# and `debug connectivity` (~100 s, a 15-step sweep) take. We carried a LOCAL
+# PATCH for it; upstream ce58809 put the same fix in, so the vendored file is
+# verbatim again. These keep the values honest across a re-vendor and prove no
+# local divergence crept back in.
 grep -qF 'CONNECT_TIMEOUT = 180' "$APP_SRC/dji4ghub.py" \
-    && ok "connect gets upstream's 180 s ceiling" \
-    || bad "CONNECT_TIMEOUT is not 180: long connects would time out again"
-grep -qF 'DIAGNOSTIC_TIMEOUT = 240' "$APP_SRC/dji4ghub.py" \
-    && ok "the diagnostic gets upstream's 240 s ceiling" \
-    || bad "DIAGNOSTIC_TIMEOUT is not 240"
+    && grep -qF 'DIAGNOSTIC_TIMEOUT = 240' "$APP_SRC/dji4ghub.py" \
+    && ok "connect gets 180 s and the diagnostic 240 s (~2x the measured worst case)" \
+    || bad "the long-action timeouts are not 180 / 240"
 grep -qF 'def run_dji4g(args: list[str], timeout: float = 20' "$APP_SRC/dji4ghub.py" \
-    && ok "quick actions use upstream's 20 s default" \
-    || bad "run_dji4g no longer defaults to 20 s"
+    && ok "every other action keeps upstream's 20 s default" \
+    || bad "run_dji4g's default is not 20 s - re-read what upstream ships"
+# Named per site, then cross-checked against the total: 2 menu connect +
+# 2 menu diagnostic + 1 GUI = 5. A re-vendor that dropped any one would leave
+# that path on the 20 s default.
 n=$(grep -cF '"1": (CONNECT_ARGS, CONNECT_TIMEOUT)' "$APP_SRC/dji4ghub.py")
 [ "$n" = 2 ] \
     && ok "both menu dispatchers pass CONNECT_TIMEOUT" \
@@ -100,53 +105,68 @@ n=$(grep -cF '(["debug", "connectivity"], DIAGNOSTIC_TIMEOUT)' "$APP_SRC/dji4ghu
 [ "$n" = 2 ] \
     && ok "both menu dispatchers pass DIAGNOSTIC_TIMEOUT" \
     || bad "expected 2 DIAGNOSTIC_TIMEOUT menu call sites, found $n"
-# The Tkinter GUI is not shipped in this image (no python3-tk / dji4g-gui),
-# but upstream 2.10.2 wires its Connect action to CONNECT_TIMEOUT; pin that
-# so a later re-vendor cannot reintroduce the old 60 s GUI timeout.
+# The Tkinter GUI is not shipped in this image (no python3-tk, no dji4g-gui
+# wrapper), but upstream wires its Connect action to CONNECT_TIMEOUT; pin that
+# so a later re-vendor cannot reintroduce a shorter GUI timeout.
 grep -qF 'self._run_async(CONNECT_ARGS, CONNECT_TIMEOUT)' "$APP_SRC/dji4ghub.py" \
     && ok "GUI Connect uses CONNECT_TIMEOUT (not shipped, but consistent)" \
     || bad "GUI Connect lost CONNECT_TIMEOUT"
-
-# The local patch is now only the hints. It is keyed on the ARGUMENT VECTOR,
-# not the menu key, because the grouped text submenus funnel through
-# _text_run_dji4g(args).
-grep -qF 'LONG_ACTION_HINTS = (' "$APP_SRC/dji4ghub.py" \
-    && ok "the local patch carries the hint mapping" \
-    || bad "LONG_ACTION_HINTS is gone"
-n=$(grep -cF 'hint = action_timeout_hint(args)' "$APP_SRC/dji4ghub.py")
-[ "$n" = 2 ] \
-    && ok "both the compact and the text runner print the hint" \
-    || bad "expected 2 action_timeout_hint(args) call sites, found $n"
-# Upstream's menu runners now pass their timeout explicitly; a re-vendored
-# dji4ghub.py must not bring bare run_dji4g(args) calls back for menu actions.
-# The character class stops this matching _text_run_dji4g(args).
+total=$(grep -cE 'CONNECT_TIMEOUT\)|DIAGNOSTIC_TIMEOUT\)' "$APP_SRC/dji4ghub.py")
+[ "$total" = 5 ] \
+    && ok "the three site counts add up to all 5 uses of the constants" \
+    || bad "expected 5 uses of the timeout constants in total, found $total"
+# No menu action may be left on a bare default. The character class stops this
+# matching _text_run_dji4g(args), which forwards an explicit timeout.
 bare=$(grep -cE '(^|[^_A-Za-z0-9])run_dji4g\(args\)$' "$APP_SRC/dji4ghub.py")
 [ "$bare" = 0 ] \
-    && ok "no menu action is left on the bare default" \
+    && ok "no menu action is left on a bare default timeout" \
     || bad "$bare action(s) still call run_dji4g(args) with no timeout"
-la=$(sed -n '/^LONG_ACTION_HINTS = (/,/^)/p' "$APP_SRC/dji4ghub.py")
-case "$la" in
-    *'(["connect"], "(up to a minute; Ctrl-C aborts)"'*'(["debug", "connectivity"], "(15 steps, several minutes; Ctrl-C aborts)"'*)
-        ok "the hints are keyed on the dji4g argument vector" ;;
-    *) bad "LONG_ACTION_HINTS no longer maps connect / debug connectivity" ;;
-esac
+# The patch is retired, so the file must carry no trace of it.
+n=$(grep -c 'LOCAL PATCH' "$APP_SRC/dji4ghub.py")
+[ "$n" = 0 ] && ok "no LOCAL PATCH markers: dji4ghub.py is upstream verbatim" \
+    || bad "$n LOCAL PATCH marker(s) remain - the file has diverged from upstream"
+for gone in 'def action_timeout' 'LONG_ACTIONS' 'DEFAULT_ACTION_TIMEOUT'; do
+    grep -qF "$gone" "$APP_SRC/dji4ghub.py" \
+        && bad "our retired helper '$gone' is back in the vendored file" \
+        || ok "our retired helper '$gone' is absent"
+done
+# Anchored on the exact claim, not the bare word: "verbatim" also appears in the
+# pin table and the history section, so a plain grep survived deleting the
+# sentence (mutation-tested).
+grep -qE '^  dji4ghub\.py  ee305562[0-9a-f]{56}  verbatim$' "$APP_SRC/UPSTREAM" \
+    && grep -qF 'Both files are upstream verbatim' "$APP_SRC/UPSTREAM" \
+    && grep -qF 'b89ec9b870f10336753597fcf9439abbd524d444ab216414de4a5b4351cb5478' "$APP_SRC/UPSTREAM" \
+    && grep -q 'Why the local patch existed' "$APP_SRC/UPSTREAM" \
+    && ok "UPSTREAM pins the verbatim blob and records the retired patch" \
+    || bad "UPSTREAM does not record both the verbatim pin and the patch history"
+
+echo "=== the long actions announce themselves on the panel ==="
+# Neither menu can show progress while the child runs, so a silent 180 s connect
+# reads as a freeze on a 53-column console and invites pulling power. These
+# lines came from our retired LOCAL PATCH and are upstream as of 2.10.3.
+grep -qF 'CONNECT_HINT = "(up to a minute; Ctrl-C aborts)"' "$APP_SRC/dji4ghub.py" \
+    && grep -qF 'DIAGNOSTIC_HINT = "(15 steps, several minutes; Ctrl-C aborts)"' \
+       "$APP_SRC/dji4ghub.py" \
+    && ok "both long actions have an upstream hint" \
+    || bad "the hint constants changed - re-measure them against the console"
+grep -qF 'def action_hint(' "$APP_SRC/dji4ghub.py" \
+    && ok "action_hint() keys the hint off the argument vector" \
+    || bad "action_hint is gone: a re-vendor dropped the hints"
+n=$(grep -cF 'hint = action_hint(args)' "$APP_SRC/dji4ghub.py")
+[ "$n" = 2 ] \
+    && ok "both the compact and the text menu print the hint" \
+    || bad "expected 2 hint print sites, found $n"
+# Measured from the file, not from literals copied into this test: a hardcoded
+# list would keep passing however wide upstream made the hints.
 nh=0
 while IFS= read -r h; do
     nh=$((nh + 1))
-    if [ "${#h}" -le 51 ]; then ok "hint fits the console (${#h} cols): $h"
-    else bad "hint is ${#h} cols, too wide for the 53-column console: $h"; fi
-done < <(printf '%s\n' "$la" | grep -oE '"\([^"]*\)"' | tr -d '"')
-[ "$nh" = 2 ] && ok "both long actions say how long they may take" \
-    || bad "expected 2 timeout hints, found $nh"
-n=$(grep -c 'LOCAL PATCH (CardputerZero)' "$APP_SRC/dji4ghub.py")
-[ "$n" -ge 3 ] && ok "the patch is marked in the file ($n LOCAL PATCH comments)" \
-    || bad "expected >=3 LOCAL PATCH comments, found $n"
-grep -qF 'LOCALLY PATCHED' "$APP_SRC/UPSTREAM" \
-    && grep -qF 'd73ccc2d8290dba12b4299fe6425803770c08eeb608142fa4ab66ffc5a39061b' "$APP_SRC/UPSTREAM" \
-    && grep -qF '68214bf2b4f16635529fc9e892201233b7ab8c88b03e90f5717ea74421752791' "$APP_SRC/UPSTREAM" \
-    && grep -q 'Local patch to dji4ghub.py' "$APP_SRC/UPSTREAM" \
-    && ok "UPSTREAM records both blobs and documents the patch" \
-    || bad "UPSTREAM does not document dji4ghub.py as patched with both blob hashes"
+    [ "${#h}" -le 51 ] && ok "hint fits the console (${#h} cols): $h" \
+        || bad "hint is ${#h} cols, too wide for the 53-column console: $h"
+done < <(grep -oE '^(CONNECT_HINT|DIAGNOSTIC_HINT) = "\([^"]*\)"' "$APP_SRC/dji4ghub.py" \
+         | sed 's/.* = "//; s/"$//')
+[ "$nh" = 2 ] && ok "both hints were measured from the vendored file" \
+    || bad "expected 2 hint constants in the file, found $nh"
 
 echo "=== the compact screens still fit the 53x14 panel ==="
 # 2.10.0 added the grouped submenus. Measured from the renderers (header 4 +
