@@ -168,6 +168,27 @@ cp "$INFO_FILE" "$DEPLOY_DIR/"
 DEPLOY_KEEP="${DEPLOY_KEEP:-3}"
 if [ "$DEPLOY_KEEP" -gt 0 ] 2>/dev/null; then
 	declare -A DEPLOY_SET_MTIME=()
+	# Stems listed in ${DEPLOY_DIR}/.keep are never pruned and do NOT count
+	# against DEPLOY_KEEP, so the directory holds the DEPLOY_KEEP newest sets plus
+	# whatever is pinned. One stem per line; # starts a comment; a leading image_
+	# and a trailing .img/.bmap/.info/.sbom/.zip are stripped, so pasting a
+	# filename works. Use it for an image currently written to a card: retention
+	# ranks by mtime alone and would otherwise recycle it once newer builds land.
+	declare -A DEPLOY_PINNED=()
+	declare -A DEPLOY_PINNED_SEEN=()
+	if [ -r "${DEPLOY_DIR}/.keep" ]; then
+		while IFS= read -r keep_line || [ -n "$keep_line" ]; do
+			keep_line="${keep_line%%#*}"
+			keep_line="$(basename "$(printf '%s' "$keep_line" | tr -d '[:space:]')")"
+			[ -n "$keep_line" ] && [ "$keep_line" != "." ] || continue
+			case "$keep_line" in
+			*.img.gz | *.img.xz) keep_line="${keep_line%.img.*}" ;;
+			*.sbom.xz) keep_line="${keep_line%.sbom.xz}" ;;
+			*.img | *.bmap | *.info | *.sbom | *.zip) keep_line="${keep_line%.*}" ;;
+			esac
+			DEPLOY_PINNED["${keep_line#image_}"]=1
+		done < "${DEPLOY_DIR}/.keep"
+	fi
 	# UNQUOTED on purpose: quoting would turn the * inside IMG_NAME_GLOB into a
 	# literal character and retention would silently match nothing.
 	# shellcheck disable=SC2086
@@ -181,11 +202,23 @@ if [ "$DEPLOY_KEEP" -gt 0 ] 2>/dev/null; then
 		*) continue ;;
 		esac
 		stem="${stem#image_}"
+		if [ -n "${DEPLOY_PINNED[$stem]:-}" ]; then
+			DEPLOY_PINNED_SEEN[$stem]=1
+			continue
+		fi
 		mtime="$(stat -c %Y "$artifact" 2>/dev/null)" || continue
 		if [ -z "${DEPLOY_SET_MTIME[$stem]:-}" ] || [ "$mtime" -gt "${DEPLOY_SET_MTIME[$stem]}" ]; then
 			DEPLOY_SET_MTIME[$stem]="$mtime"
 		fi
 	done
+
+	if [ "${#DEPLOY_PINNED[@]}" -gt 0 ]; then
+		echo "deploy/.keep protects ${#DEPLOY_PINNED[@]} set(s) from retention"
+		for pin in "${!DEPLOY_PINNED[@]}"; do
+			[ -n "${DEPLOY_PINNED_SEEN[$pin]:-}" ] || \
+				echo "WARNING: .keep entry matches no artifact in ${DEPLOY_DIR}: ${pin}"
+		done
+	fi
 
 	if [ "${#DEPLOY_SET_MTIME[@]}" -gt "$DEPLOY_KEEP" ]; then
 		# Sort newest first, drop the DEPLOY_KEEP keepers, remove the rest.

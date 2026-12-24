@@ -51,10 +51,25 @@ both tests caught it. `tests/cz-export-prune.sh` and
 `tests/cz-deploy-retention.sh` each carry a fixture from a different version so a
 regression to version-scoped matching fails.
 
-One consequence worth knowing: `deploy/` retention keeps the `DEPLOY_KEEP`
-(default 3) newest sets **by mtime, across all versions**. An image still running
-on a card is not specially protected. If you need one kept, copy it out of
-`deploy/` before the next few builds.
+### Protecting an image with `deploy/.keep`
+
+Retention ranks by mtime alone, so an image currently written to a card is not
+special — once three newer builds land, it is the next to go. Pin it:
+
+```sh
+echo 2026-12-24-cardputerzero-1.1-console-ca55b4f-lite >> deploy/.keep
+```
+
+One stem per line. `#` starts a comment, blank lines are ignored, and a leading
+`image_` or a trailing `.img` / `.bmap` / `.info` / `.sbom` / `.zip` / `.img.xz`
+is stripped, so pasting a whole filename works. Pinned sets are **never** pruned
+and do **not** count against `DEPLOY_KEEP`, so the directory holds the
+`DEPLOY_KEEP` newest sets plus whatever is pinned. An entry that matches no
+artifact prints a `WARNING` rather than silently protecting nothing — a typo
+would otherwise look like a pin.
+
+`deploy/` is gitignored, so `.keep` is per-machine state, not repo content.
+Remove a line to un-pin; the next build then treats that set normally.
 
 ## Bump rule
 

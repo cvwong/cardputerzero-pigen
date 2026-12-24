@@ -227,4 +227,89 @@ run_retention "$D" 3 >/dev/null
     && bad "the removed set's .sbom.xz was orphaned" || ok ".sbom.xz removed with its set"
 
 echo
+echo "=== deploy/.keep pins a set against retention ==="
+D="$WORK/keep"; mkdir -p "$D"
+pinned="2026-11-21-${IMG_NAME}-k1k1k1k-lite"
+mkset "$D" "$pinned"                             "2026-11-21 10:00:00"
+mkset "$D" "2026-11-22-${IMG_NAME}-k2k2k2k-lite" "2026-11-22 10:00:00"
+mkset "$D" "2026-11-23-${IMG_NAME}-k3k3k3k-lite" "2026-11-23 10:00:00"
+mkset "$D" "2026-11-24-${IMG_NAME}-k4k4k4k-lite" "2026-11-24 10:00:00"
+mkset "$D" "2026-11-25-${IMG_NAME}-k5k5k5k-lite" "2026-11-25 10:00:00"
+# Written as a filename with an extension, plus a comment and a blank line, so
+# the normalisation and the comment handling are both exercised.
+printf '# the image currently written to a card\n%s.img\n\n' "$pinned" > "$D/.keep"
+out=$(run_retention "$D" 3)
+left=$(stems_left "$D")
+printf '%s\n' "$left" | grep -qxF "$pinned" \
+    && ok "a pinned set survives as the oldest, beyond DEPLOY_KEEP" \
+    || bad "the pinned set was pruned: .keep is not honoured"
+[ -e "$D/$pinned.bmap" ] && [ -e "$D/$pinned.info" ] \
+    && ok "its .bmap/.info siblings survive with it" \
+    || bad "the pinned set lost its siblings"
+for s in k5k5k5k k4k4k4k k3k3k3k; do
+    printf '%s\n' "$left" | grep -qF "$s" \
+        && ok "the newest sets all survive - a pin does not consume DEPLOY_KEEP" \
+        || bad "$s was pruned: the pin ate into the DEPLOY_KEEP budget"
+done
+printf '%s\n' "$left" | grep -qF 'k2k2k2k' \
+    && bad "an unpinned stale set survived" \
+    || ok "unpinned stale sets are still pruned"
+printf '%s\n' "$out" | grep -qF '.keep protects' \
+    && ok "the run reports that .keep is in effect" \
+    || bad "nothing reported that .keep was honoured"
+# Without this, dropping the comment/extension normalisation would go unnoticed:
+# the stray pin matches nothing, warns, and the real pin still works.
+printf '%s\n' "$out" | grep -qF 'WARNING' \
+    && bad "a well-formed .keep warned - comments or the .img suffix are not being stripped" \
+    || ok "a well-formed .keep produces no warning"
+
+echo
+echo "=== a .keep entry that matches nothing warns ==="
+D="$WORK/keeptypo"; mkdir -p "$D"
+for i in 1 2 3 4; do
+    mkset "$D" "2026-11-2${i}-${IMG_NAME}-t${i}t${i}t${i}t-lite" "2026-11-2${i} 10:00:00"
+done
+printf '2026-11-21-%s-NOSUCHHASH-lite\n' "$IMG_NAME" > "$D/.keep"
+out=$(run_retention "$D" 3)
+printf '%s\n' "$out" | grep -qF 'WARNING: .keep entry matches no artifact' \
+    && ok "an unmatched pin warns instead of silently protecting nothing" \
+    || bad "no warning for a .keep entry that matched nothing"
+[ "$(stems_left "$D" | grep -c .)" = 3 ] \
+    && ok "retention still ran normally alongside the bad pin" \
+    || bad "a bad pin disturbed retention"
+
+echo
+echo "=== a pin written as a compressed filename is normalised ==="
+D="$WORK/keepxz"; mkdir -p "$D"
+# Five sets, the oldest pinned: that leaves four candidates against
+# DEPLOY_KEEP=3, so the oldest UNPINNED one must still go. (With only four sets
+# the pin would drop the candidate count to three and nothing would be pruned -
+# correct behaviour, but it would not test anything.)
+# A compressed set really is image_<stem>.img.xz plus UNPREFIXED <stem>.bmap and
+# <stem>.info - see 05-finalise lines 138/149/151. Naming the sidecars with an
+# image_ prefix here would test a layout the build never produces.
+for i in 1 2 3 4 5; do
+    s="2026-11-2${i}-${IMG_NAME}-z${i}z${i}z${i}z-lite"
+    : > "$D/image_$s.img.xz"; : > "$D/$s.bmap"; : > "$D/$s.info"
+    touch -d "2026-11-2${i} 10:00:00" "$D/image_$s.img.xz" "$D/$s.bmap" "$D/$s.info"
+done
+printf 'image_2026-11-21-%s-z1z1z1z-lite.img.xz\n' "$IMG_NAME" > "$D/.keep"
+run_retention "$D" 3 >/dev/null
+[ -e "$D/image_2026-11-21-${IMG_NAME}-z1z1z1z-lite.img.xz" ] \
+    && ok "a pin given as image_<stem>.img.xz protects the compressed set" \
+    || bad "the image_/.img.xz form was not normalised"
+[ -e "$D/2026-11-21-${IMG_NAME}-z1z1z1z-lite.bmap" ] \
+    && ok "the pinned compressed set keeps its unprefixed .bmap" \
+    || bad "the pinned set lost its .bmap"
+[ -e "$D/image_2026-11-22-${IMG_NAME}-z2z2z2z-lite.img.xz" ] \
+    && bad "the oldest unpinned compressed set survived" \
+    || ok "the oldest unpinned compressed set is still pruned"
+[ -e "$D/2026-11-22-${IMG_NAME}-z2z2z2z-lite.bmap" ] \
+    && bad "the pruned set's .bmap was orphaned" \
+    || ok "the pruned compressed set took its .bmap with it"
+[ -e "$D/image_2026-11-25-${IMG_NAME}-z5z5z5z-lite.img.xz" ] \
+    && ok "the newest compressed set is untouched" \
+    || bad "the newest compressed set was pruned"
+
+echo
 if [ "$fail" = 0 ]; then echo "CZ-DEPLOY-RETENTION OK"; else echo "CZ-DEPLOY-RETENTION PROBLEM"; exit 1; fi
