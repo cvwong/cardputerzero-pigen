@@ -39,11 +39,15 @@ export LOSETUP_OUTPUT PATH="$STUB:$PATH"
 
 # Derive the name the real build would use, rather than hardcoding one: a
 # literal "cardputerzero-v5-console" here went stale when IMG_NAME gained the
-# %v placeholder, and the retention block globs on IMG_NAME, so a stale harness
-# value can pass while the real prune matches nothing.
-IMG_NAME=$(grep -m1 '^IMG_NAME=' "$HERE/../config.example" | sed "s/^IMG_NAME='//; s/'\$//")
-IMG_NAME="${IMG_NAME//\%v/$(tr -d '[:space:]' < "$HERE/../VERSION")}"
-[ -n "$IMG_NAME" ] || { echo "FAIL: could not derive IMG_NAME from config.example"; exit 1; }
+# %v placeholder, and the retention block globs on IMG_NAME_GLOB, so a stale
+# harness value can pass while the real prune matches nothing.
+TEMPLATE=$(grep -m1 '^IMG_NAME=' "$HERE/../config.example" | sed "s/^IMG_NAME='//; s/'\$//")
+[ -n "$TEMPLATE" ] || { echo "FAIL: could not derive IMG_NAME from config.example"; exit 1; }
+IMG_NAME="${TEMPLATE//\%v/$(tr -d '[:space:]' < "$HERE/../VERSION")}"
+IMG_NAME_GLOB="${TEMPLATE//\%v/*}"
+# A different version's name. Retention must span versions, or every bump
+# orphans the previous release's set instead of counting it against DEPLOY_KEEP.
+OTHER="${TEMPLATE//\%v/9.9}"
 
 # mkset <dir> <stem> <mtime> — a full artifact set, all members equally old.
 mkset() {
@@ -54,6 +58,7 @@ mkset() {
 
 run_retention() { # run_retention <deploy-dir> <keep> -> prints the block's stdout
     ( DEPLOY_DIR="$1"; DEPLOY_KEEP="$2"; IMG_NAME="$IMG_NAME"
+      IMG_NAME_GLOB="$IMG_NAME_GLOB"
       eval "$BLOCK" ) 2>&1
 }
 
@@ -73,6 +78,27 @@ if [ -n "$copy_line" ] && [ -n "$mark_line" ] && [ "$mark_line" -gt "$copy_line"
 else
     bad "retention is not after the deploy copy (copy=$copy_line retention=$mark_line)"
 fi
+
+echo
+echo "=== retention spans versions: an older release's set is a candidate ==="
+V="$WORK/versions"; mkdir -p "$V"
+mkset "$V" "2026-12-20-${OTHER}-aaa1111-lite"     "2026-12-20 10:00:00"
+mkset "$V" "2026-12-22-${IMG_NAME}-bbb2222-lite"  "2026-12-22 10:00:00"
+mkset "$V" "2026-12-23-${IMG_NAME}-ccc3333-lite"  "2026-12-23 10:00:00"
+mkset "$V" "2026-12-24-${IMG_NAME}-ddd4444-lite"  "2026-12-24 10:00:00"
+run_retention "$V" 3 >/dev/null
+left=$(stems_left "$V")
+if printf '%s\n' "$left" | grep -qF "${OTHER}-aaa1111"; then
+    bad "the other-version set survived: retention is version-scoped, so a bump orphans it"
+else
+    ok "the oldest set is pruned even though it carries a different version"
+fi
+nsets=$(printf '%s\n' "$left" | grep -c .)
+[ "$nsets" = 3 ] && ok "exactly DEPLOY_KEEP=3 sets remain, counted across versions" \
+    || bad "expected 3 sets across versions, found $nsets"
+printf '%s\n' "$left" | grep -qF 'unrelated' \
+    && bad "an unrelated file was pulled into retention" \
+    || ok "no unrelated files were candidates"
 
 echo
 echo "=== four sets, keep three: the oldest goes, siblings and all ==="

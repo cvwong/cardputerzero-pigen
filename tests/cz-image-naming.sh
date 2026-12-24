@@ -39,9 +39,10 @@ resolve() { # $1=hash $2=date $3=VERSION contents $4=IMG_NAME
         IMG_SUFFIX=-lite
         IMG_DATE="$2"
         GIT_HASH="$1"
-        unset IMG_FILENAME ARCHIVE_FILENAME CZ_VERSION WORK_NAME
+        unset IMG_FILENAME ARCHIVE_FILENAME CZ_VERSION WORK_NAME IMG_NAME_GLOB
         eval "$NAME_LINES" || exit 1
-        printf '%s\n%s\n%s\n%s\n' "$IMG_FILENAME" "$WORK_NAME" "$IMG_NAME" "$ARCHIVE_FILENAME"
+        printf '%s\n%s\n%s\n%s\n%s\n' "$IMG_FILENAME" "$WORK_NAME" "$IMG_NAME" \
+            "$ARCHIVE_FILENAME" "$IMG_NAME_GLOB"
     )
 }
 field() { printf '%s\n' "$1" | sed -n "${2}p"; }
@@ -53,8 +54,11 @@ D=2026-11-27
 R=$(resolve "$A" "$D" 1.0 "$TEMPLATE"); rc=$?
 [ "$rc" = 0 ] || { echo "FAIL: the naming block exited $rc"; exit 1; }
 NA=$(field "$R" 1); WA=$(field "$R" 2); IA=$(field "$R" 3); AA=$(field "$R" 4)
+GA=$(field "$R" 5)
 NB=$(field "$(resolve "$B" "$D" 1.0 "$TEMPLATE")" 1)
-NC=$(field "$(resolve "$A" "$D" 1.1 "$TEMPLATE")" 1)
+RC=$(resolve "$A" "$D" 1.1 "$TEMPLATE")
+NC=$(field "$RC" 1)
+GC=$(field "$RC" 5)
 WC=$(field "$(resolve "$A" "$D" 1.1 "$TEMPLATE")" 2)
 
 echo "=== the version is in the filename ==="
@@ -92,6 +96,34 @@ case "$WA" in *%v*|*--*) bad "WORK_NAME kept the placeholder or a double dash: $
 grep -q '^export WORK_DIR=.*\${WORK_NAME}' "$BUILD" \
     && ok "build.sh keys WORK_DIR off WORK_NAME" \
     || bad "WORK_DIR is not derived from WORK_NAME - the cache would still follow the version"
+
+echo "=== the prune globs are version-independent ==="
+# prerun.sh and 05-finalise scan for stale artifacts. Scoped to the RESOLVED
+# IMG_NAME they only ever match the current version, so each bump orphaned the
+# previous release's images instead of pruning them.
+[ "$GA" = "cardputerzero-*-console" ] \
+    && ok "IMG_NAME_GLOB is the template with * where %v was: $GA" \
+    || bad "IMG_NAME_GLOB is '$GA', expected cardputerzero-*-console"
+[ "$GA" = "$GC" ] && ok "the glob does not change with the version" \
+    || bad "IMG_NAME_GLOB moved with the version ($GA vs $GC): a bump would orphan artifacts"
+GL=$(grep -n '^IMG_NAME_GLOB=' "$BUILD" | head -1 | cut -d: -f1)
+RL2=$(grep -nF 'IMG_NAME="${IMG_NAME//\%v/$CZ_VERSION}"' "$BUILD" | head -1 | cut -d: -f1)
+if [ -n "$GL" ] && [ -n "$RL2" ] && [ "$GL" -lt "$RL2" ]; then
+    ok "IMG_NAME_GLOB is derived at line $GL, before IMG_NAME is resolved at $RL2"
+else
+    bad "ordering wrong (glob at ${GL:-none}, resolve at ${RL2:-none}): the glob would carry the version"
+fi
+for f in "$HERE/../export-image/prerun.sh" "$HERE/../export-image/05-finalise/01-run.sh"; do
+    label="$(basename "$(dirname "$f")")/$(basename "$f")"
+    grep -qF '${IMG_NAME_GLOB:-$IMG_NAME}' "$f" \
+        && ok "$label scans with the version-independent glob" \
+        || bad "$label still scans with the version-scoped IMG_NAME"
+done
+# Both scans fall back to IMG_NAME when the glob is unset, so a missing export
+# would degrade SILENTLY to version-scoped matching rather than fail.
+grep -E '^export ' "$BUILD" | grep -q 'IMG_NAME_GLOB' \
+    && ok "IMG_NAME_GLOB is exported, so the stage scripts actually receive it" \
+    || bad "IMG_NAME_GLOB is not exported: both scans would silently fall back to IMG_NAME"
 
 echo "=== the archive name follows ==="
 case "$AA" in *"image_${D}-cardputerzero-1.0-console-${A:0:7}"*)

@@ -158,15 +158,20 @@ cp "$INFO_FILE" "$DEPLOY_DIR/"
 # retention off.
 #
 # Ranked by mtime rather than by parsing IMG_DATE or the commit-hash suffix, so
-# a filename change cannot upset the order. Scoped to IMG_NAME exactly as the
-# working-copy prune in prerun.sh is, so unrelated files are never candidates.
+# a filename change cannot upset the order. Scoped to IMG_NAME_GLOB exactly as
+# the working-copy prune in prerun.sh is, so unrelated files are never candidates
+# but artifacts of every version are: matching the resolved IMG_NAME would make
+# retention version-specific and orphan the previous release's set on each bump.
 # Artifacts are grouped into sets by stem so one build's .img/.bmap/.info/.sbom
 # go together; a leading "image_" is normalised away because that is the prefix
 # ARCHIVE_FILENAME adds when DEPLOY_COMPRESSION is not "none".
 DEPLOY_KEEP="${DEPLOY_KEEP:-3}"
 if [ "$DEPLOY_KEEP" -gt 0 ] 2>/dev/null; then
 	declare -A DEPLOY_SET_MTIME=()
-	for artifact in "${DEPLOY_DIR}"/*"${IMG_NAME}"*; do
+	# UNQUOTED on purpose: quoting would turn the * inside IMG_NAME_GLOB into a
+	# literal character and retention would silently match nothing.
+	# shellcheck disable=SC2086
+	for artifact in "${DEPLOY_DIR}"/*${IMG_NAME_GLOB:-$IMG_NAME}*; do
 		[ -e "$artifact" ] || continue
 		base="$(basename "$artifact")"
 		case "$base" in

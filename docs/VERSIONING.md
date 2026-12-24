@@ -34,6 +34,28 @@ renamed into place once, or it rebuilds from scratch:
 sudo mv work/cardputerzero-v5-console work/cardputerzero-console
 ```
 
+## Artifact pruning spans versions
+
+`IMG_NAME_GLOB` is the same template with `*` in place of `%v`
+(`cardputerzero-*-console`), and both stale-artifact scans use it:
+`export-image/prerun.sh` for working copies, and the retention block in
+`export-image/05-finalise` for `deploy/`. Scanning on the *resolved* `IMG_NAME`
+instead would make them version-specific, so every bump would orphan the previous
+release's images rather than prune them — which is how 12 GiB of `deploy/`
+artifacts and 8 GiB of working copies accumulated on 2026-12-24.
+
+The expansion must stay **unquoted** in both loops. Quoting it turns the `*`
+inside the value into a literal character, the pattern then matches nothing, and
+pruning stops silently — that is exactly what the first attempt at this did, and
+both tests caught it. `tests/cz-export-prune.sh` and
+`tests/cz-deploy-retention.sh` each carry a fixture from a different version so a
+regression to version-scoped matching fails.
+
+One consequence worth knowing: `deploy/` retention keeps the `DEPLOY_KEEP`
+(default 3) newest sets **by mtime, across all versions**. An image still running
+on a card is not specially protected. If you need one kept, copy it out of
+`deploy/` before the next few builds.
+
 ## Bump rule
 
 **Minor — `1.0` → `1.1`.** Anything additive or corrective that keeps the

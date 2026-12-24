@@ -32,11 +32,16 @@ exit 0
 EOF
 chmod +x "$STUB/losetup"
 
-# Derived, not hardcoded: prerun.sh prunes on *${IMG_NAME}*, so a stale literal
-# here would keep passing after the real name changed shape.
-NAME=$(grep -m1 '^IMG_NAME=' "$HERE/../config.example" | sed "s/^IMG_NAME='//; s/'\$//")
-NAME="${NAME//\%v/$(tr -d '[:space:]' < "$HERE/../VERSION")}"
-[ -n "$NAME" ] || { echo "FAIL: could not derive IMG_NAME from config.example"; exit 1; }
+# Derived, not hardcoded: prerun.sh prunes on *${IMG_NAME_GLOB}*, so a stale
+# literal here would keep passing after the real name changed shape.
+TEMPLATE=$(grep -m1 '^IMG_NAME=' "$HERE/../config.example" | sed "s/^IMG_NAME='//; s/'\$//")
+[ -n "$TEMPLATE" ] || { echo "FAIL: could not derive IMG_NAME from config.example"; exit 1; }
+NAME="${TEMPLATE//\%v/$(tr -d '[:space:]' < "$HERE/../VERSION")}"
+GLOB="${TEMPLATE//\%v/*}"
+# A different version's name. The prune must not be version-scoped: matching the
+# resolved IMG_NAME orphaned every previous version's working copy, which is how
+# 8 GiB of them accumulated.
+OTHER="${TEMPLATE//\%v/9.9}"
 S="$WORK/export-image"
 
 mkimg() { # $1 = basename without extension
@@ -51,6 +56,7 @@ setup() {
     mkimg "2026-11-26-${NAME}-lite"
     mkimg "2026-11-27-${NAME}-bcda727-lite"     # hash-named, older commit
     mkimg "2026-11-27-${NAME}-a3bf5c3-lite"     # the current one
+    mkimg "2026-11-24-${OTHER}-lite"            # a DIFFERENT version - must also go
     : > "$S/unrelated-tool.img"                 # must survive
     : > "$S/notes.txt"                          # must survive
     unset CZ_TEST_ATTACHED
@@ -59,6 +65,7 @@ run_loop() {
     (
         STAGE_WORK_DIR="$S"
         IMG_NAME="$NAME"
+        IMG_NAME_GLOB="$GLOB"
         IMG_SUFFIX=-lite
         IMG_FILE="$S/2026-11-27-${NAME}-a3bf5c3-lite.img"
         PATH="$STUB:$PATH"
@@ -70,6 +77,9 @@ kept() { [ -e "$S/$1" ]; }
 
 echo "=== stale working images are removed, across dates and hashes ==="
 setup; run_loop >/dev/null
+gone "2026-11-24-${OTHER}-lite.img" \
+    && ok "a DIFFERENT version's working copy is pruned too (glob is version-independent)" \
+    || bad "the other-version image survived: the prune glob is version-scoped"
 gone "2026-11-23-${NAME}-lite.img" && ok "old date removed" || bad "old date survived"
 gone "2026-11-26-${NAME}-lite.img" && ok "another old date removed" || bad "Nov 26 survived"
 gone "2026-11-27-${NAME}-bcda727-lite.img" && ok "same date, older commit removed" \

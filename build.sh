@@ -200,11 +200,17 @@ fi
 # debootstrap-plus-downloads run.
 WORK_NAME="${IMG_NAME//\%v/}"
 WORK_NAME="${WORK_NAME//--/-}"
-# Resolve %v in place. IMG_NAME also feeds the stale-artifact prune globs in
-# export-image and the SBOM --source-name, so leaving a literal %v in it would
-# make those match nothing and silently stop pruning.
+# Glob form of the same template, for the prune and retention scans: %v becomes
+# *, so they match artifacts of EVERY version. Scoping them to the resolved
+# IMG_NAME made them version-specific, so each bump orphaned the previous
+# images instead of pruning them - by 2026-12-24 that had left 12 GiB of stale
+# deploy artifacts and 8 GiB of working copies that no glob would ever match.
+# With no %v in IMG_NAME this is just IMG_NAME, so the old behaviour holds.
+IMG_NAME_GLOB="${IMG_NAME//\%v/*}"
+# Resolve %v in place. IMG_NAME also feeds the SBOM --source-name, so leaving a
+# literal %v in it would put the placeholder in the artifact metadata.
 IMG_NAME="${IMG_NAME//\%v/$CZ_VERSION}"
-export IMG_NAME WORK_NAME
+export IMG_NAME WORK_NAME IMG_NAME_GLOB
 # Carry the commit in the filename. IMG_DATE is date-only, so every build on the
 # same day produced the same name and silently overwrote the previous image:
 # three builds on 2026-11-27 all wrote 2026-11-27-cardputerzero-v5-console-lite.img

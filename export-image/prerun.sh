@@ -11,9 +11,18 @@ rm -f "${IMG_FILE}"
 # 2026-11-27, about 12 GiB. These are working copies - the images worth keeping
 # are the ones 05-finalise copies into deploy/ - so drop the stale ones.
 #
-# Match on IMG_NAME rather than a bare *.img glob so unrelated files survive, and
-# skip any image still backed by a loop device.
-for old in "${STAGE_WORK_DIR}"/*"${IMG_NAME}"*.img; do
+# Match on IMG_NAME_GLOB rather than a bare *.img glob so unrelated files
+# survive, and skip any image still backed by a loop device. The glob form has
+# * where IMG_NAME's %v placeholder was, so working copies from other versions
+# are candidates too - matching the resolved IMG_NAME would orphan them on every
+# version bump. Falls back to IMG_NAME when the glob is unset.
+#
+# The expansion is deliberately UNQUOTED: quoting it would make the * inside
+# IMG_NAME_GLOB a literal character and the pattern would match nothing. Neither
+# value can contain whitespace (IMG_NAME comes from config, which this repo ships
+# as cardputerzero-%v-console), so there is no word to split on.
+# shellcheck disable=SC2086
+for old in "${STAGE_WORK_DIR}"/*${IMG_NAME_GLOB:-$IMG_NAME}*.img; do
     [ -e "$old" ] || continue
     [ "$old" = "$IMG_FILE" ] && continue
     if losetup -a 2>/dev/null | grep -qF -- "($old)"; then
