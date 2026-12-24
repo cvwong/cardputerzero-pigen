@@ -2,48 +2,92 @@ dj4ghub — vendored source provenance
 ====================================
 
 Upstream  https://github.com/cvwong/dj4ghub
-Commit    d6c045ab23bb63f44ac609109f9ed3c8d2d3a145
-Date      2026-12-20T07:36:30+08:00
-Version   2.8.0
+Commit    94f75ee434f31d1bcd4b8f861212c275543e1130
+Date      2026-12-24T00:00:03+08:00
+Version   2.10.0
 License   MIT, (c) 2026 cvwong — see LICENSE
 
 Files taken from that commit (sha256 of the files AS SHIPPED HERE):
 
-  dji4ghub.py  b4f42fa620188bd8e683b9c9f39f9f67d5f12a1386cd73dabb28d27dbff3af6f  LOCALLY PATCHED
+  dji4ghub.py  b89ec9b870f10336753597fcf9439abbd524d444ab216414de4a5b4351cb5478  LOCALLY PATCHED
   LICENSE      0dabdcd5266e4f19ff47489154ee93cbc07e2efc6db06cd8520cbb53d44e4d3f  verbatim
 
-dji4ghub.py's upstream blob was 16923a35b0d837c19b76e29ad10a511cb413b7dce0473b259734c8680cb41790.
+dji4ghub.py's upstream blob is f8937397c649b67074e15f964473f55ce58c3a8aa0fc084de27515cd25e4eda8.
+LICENSE is byte-identical to the one vendored with 2.8.0, so its pin did not move.
+
+History: first vendored at 2.8.0 (d6c045ab23bb63f44ac609109f9ed3c8d2d3a145,
+upstream blob 16923a35b0d8…cb41790, patched blob b4f42fa620188bd8…bff3af6f),
+which is what shipped in image 9835336. Re-vendored to 2.10.0 on 2026-12-24.
+
+What 2.10.0 adds over the 2.8.0 we shipped
+-------------------------------------------
+Four upstream commits: an SMS inbox (receive and read, `AT+CMGL`/`AT+CMGR`
+decoded from UCS-2 hex), a fix to keep that dialog's buttons visible on small
+screens, and a regrouping of the control panel into SMS / Hotspot / System
+submenus. On the panel that means main keys 1 Connect, 2 Disconnect, 3 SMS,
+4 Hotspot, 5 System, 7 Diagnostic, 8 Set APN, 9 Back.
+
+Two things were checked before taking it, because both are load-bearing here:
+
+  * No new dji4g subcommand is required. The front end still only issues
+    `connect`, `disconnect`, `status`, `info`, `signal`, `debug connectivity`
+    and `sms send`; the inbox reads the dongle's AT port directly through
+    run_dji4g_at, which lands in the `_at_send_raw` our build-time patch
+    replaces. So the separate dji4g pin (see ../dji4g-src/UPSTREAM) does not
+    move and there is no version skew. Reading it needs no root if the user is
+    in `dialout`, which cz-firstboot grants.
+  * The build-time patch machinery is byte-identical between 2.8.0 and 2.10.0:
+    `_AT_HELPER_TEMPLATE`, `_SMS_HELPER_TEMPLATE`, `_patch_scan_order`,
+    `_patch_at_helper`, `_patch_sms_helper` and `patch_dji4g_source` all diff
+    clean. `render_udev_rule()` is unchanged too, so 99-dji4g-hub.rules still
+    matches what upstream would install. `CARD_LAUNCHER` and the
+    `DJI4GHUB_LAUNCHER` marker are unchanged, so `dji4ghub install --target
+    cardputer-zero` still recognises our launcher entry.
+
+Panel fit, measured from the renderers (console is 53 columns x 14 rows):
+the main compact card is 12 rows and the three new submenus are 9 (SMS),
+9 (Hotspot) and 10 (System) - header 4 + ceil(items/2) + footer 3. `CARD_INNER`
+is still 51, so 53 columns including borders. The scrolling dialogs (SMS inbox,
+send SMS, hotspot settings) are not fixed-height cards and are not measured
+here; they have not been rendered on the panel.
 
 Local patch to dji4ghub.py
 --------------------------
-One change, in three places: the menus give `connect` and `debug connectivity`
-their own command timeouts. Everything else in the file is upstream verbatim.
+One change, in three places: `connect` and `debug connectivity` get their own
+command timeouts. Everything else in the file is upstream verbatim.
 
-Upstream ran every menu key through run_dji4g's default `timeout=60`. Both of
-these keys legitimately take longer than that on a working setup, and the
-vendored dji4g is what sets the floor:
+Upstream runs every menu action through run_dji4g's default `timeout=60`. Both
+of these legitimately take longer than that on a working setup, and the vendored
+dji4g is what sets the floor:
 
-  key 1  `connect --route --no-reconnect` - module load sleeps, an AT port
-         probe per /dev/ttyUSB*, PDP activation, then a dhclient lease on the
-         ECM interface (tens of seconds when the module gets no offer), a
+  `connect --route --no-reconnect` - module load sleeps, an AT port probe per
+         /dev/ttyUSB*, PDP activation, then a dhclient lease on the ECM
+         interface (tens of seconds when the module gets no offer), a
          `ping -c 2 -W 3` and a `curl --connect-timeout 5` public-IP probe.
-  key 7  `debug connectivity` - a 15-step end-to-end sweep that repeats the
-         same ECM/DHCP/route bring-up and adds seven AT exchanges.
+  `debug connectivity` - a 15-step end-to-end sweep that repeats the same
+         ECM/DHCP/route bring-up and adds seven AT exchanges.
 
-Worst cases measured from the vendored source are ~85 s (key 1) and ~100 s
-(key 7), so KEY_TIMEOUTS gives them 180 s and 240 s - about 2x headroom, still
-bounded. Every other key keeps the 60 s default; SMS (key 6) is bounded by
-dji4g's own 15 s AT timeout and does not need more.
+Worst cases measured from the vendored dji4g are ~85 s and ~100 s, so
+CONNECT_TIMEOUT and DIAGNOSTIC_TIMEOUT are 180 s and 240 s - about 2x headroom,
+still bounded. Every other action keeps DEFAULT_ACTION_TIMEOUT = 60; SMS send is
+bounded by dji4g's own 15 s AT timeout and needs no more.
 
 This was not only a cosmetic "command timed out (60s)" on the panel. run() uses
 subprocess.run(timeout=...), which kills the direct child - sudo - while the
 root-owned dji4g underneath it keeps running, so an aborted diagnostic could
 still be reconfiguring the module after the menu had moved on.
 
-KEY_TIMEOUT_HINTS adds one line under the "--- Executing ---" banner for those
-two keys, because the panel shows no progress while the child runs. Both hints
-are <= 42 columns against the 53-column console. Nothing else about the screens
-changed: the compact card is still 13 rows by 53 columns.
+The patch is keyed on the ARGUMENT VECTOR, not the menu key. 2.10.0 groups the
+text menu into submenus and both group dispatchers funnel through
+`_text_run_dji4g(args)`, which never sees the key that was pressed, so a
+key-keyed table (what the 2.8.0 patch used) could not cover it. Two functions
+carry the patch and between them cover all three paths:
+`compact_menu.run_dji4g_action` (the panel) and `_text_run_dji4g` (the CLI main
+menu and its SMS/System submenus).
+
+action_timeout_hint() adds one line under the "--- Executing ---" banner for
+those two actions, because the panel shows no progress while the child runs.
+Both hints are <= 42 columns against the 53-column console.
 
 Ctrl-C remains a clean abort and is the reason the patch does not touch process
 groups: nothing here calls setsid, so SIGINT still reaches the whole foreground
@@ -51,10 +95,11 @@ process group - dji4ghub, sudo and dji4g together. Putting the child in its own
 session to make a timeout kill it reliably would have broken sudo's password
 prompt instead, since a background process group cannot read the terminal.
 
-The patch carries LOCAL PATCH comments at all three sites. tests/cz-dji4ghub.sh
-pins the patched blob and asserts both menus pass key_timeout() and that the
-60 s default is gone from those two call sites, so re-vendoring upstream
-dji4ghub.py cannot silently undo it.
+The patch carries LOCAL PATCH comments at all three sites.
+tests/cz-dji4ghub.sh pins the patched blob and asserts that both functions pass
+action_timeout(), that no menu action is left on the bare 60 s default, and that
+the hints fit the console, so re-vendoring upstream dji4ghub.py cannot silently
+undo it.
 
 Layout
 ------

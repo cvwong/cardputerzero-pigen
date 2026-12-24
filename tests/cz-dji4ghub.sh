@@ -7,10 +7,10 @@
 # run on the build host silently). The front end's own behaviour is covered by
 # dj4ghub's test suite; this test guards the image-side contract.
 #
-# dji4ghub.py is LOCALLY PATCHED (per-key timeouts for the two long actions),
-# so the pin below is the patched blob and one section asserts the patch itself
-# - the same arrangement tests/cz-recon.sh uses for i18n.py. dji4g stays
-# verbatim here and is patched at build time by 01-run.sh.
+# dji4ghub.py is LOCALLY PATCHED (timeouts for the two long dji4g actions), so
+# the pin below is the patched blob and one section asserts the patch itself -
+# the same arrangement tests/cz-recon.sh uses for i18n.py. dji4g stays verbatim
+# here and is patched at build time by 01-run.sh.
 # Run: bash tests/cz-dji4ghub.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -40,16 +40,20 @@ check_sha() { # check_sha <dir> <file> <want>
     [ "$got" = "$3" ] && ok "$2 matches the pinned blob" \
         || bad "$2 does not match the pin (got ${got:-missing})"
 }
-DJI4GHUB_COMMIT=d6c045ab23bb63f44ac609109f9ed3c8d2d3a145
+DJI4GHUB_COMMIT=94f75ee434f31d1bcd4b8f861212c275543e1130
 DJI4G_COMMIT=b90d5fac2f84ac031ffd14ed7c1f3206a5c0f63c
-# dji4ghub.py is LOCALLY PATCHED, not upstream verbatim: both menus give
-# `connect` and `debug connectivity` their own timeouts (see the patch section
-# below and UPSTREAM). This pin is the patched blob, so it still catches any
-# later accidental edit or re-vendor. Upstream's was 16923a35b0d8...cb41790.
-check_sha "$APP_SRC"  dji4ghub.py b4f42fa620188bd8e683b9c9f39f9f67d5f12a1386cd73dabb28d27dbff3af6f
+# dji4ghub.py is LOCALLY PATCHED, not upstream verbatim: `connect` and
+# `debug connectivity` get their own timeouts (see the patch section below and
+# UPSTREAM). This pin is the PATCHED blob, so it still catches any later
+# accidental edit or re-vendor. Upstream 2.10.0's blob is f8937397c649...e4eda8;
+# the 2.8.0 that shipped in image 9835336 patched to b4f42fa620188bd8...bff3af6f.
+check_sha "$APP_SRC"  dji4ghub.py b89ec9b870f10336753597fcf9439abbd524d444ab216414de4a5b4351cb5478
 check_sha "$APP_SRC"  LICENSE     0dabdcd5266e4f19ff47489154ee93cbc07e2efc6db06cd8520cbb53d44e4d3f
 check_sha "$BACK_SRC" dji4g       530cffe20af3b5df742a9741cb2ded5dbeffe2dfa8926e9910bdcfdcecea5240
 check_sha "$BACK_SRC" LICENSE     d5cc4e65a7b0ab95080cf8b0f89b61459a57f765dfdbbad619de40fb7ec29a7c
+grep -qF '__version__ = "2.10.0"' "$APP_SRC/dji4ghub.py" \
+    && ok "the front end is the pinned 2.10.0" \
+    || bad "dji4ghub.py is not 2.10.0 - UPSTREAM's commit and this file disagree"
 grep -qF "$DJI4GHUB_COMMIT" "$APP_SRC/UPSTREAM" \
     && ok "dj4ghub UPSTREAM records the pinned commit" \
     || bad "dj4ghub UPSTREAM does not name $DJI4GHUB_COMMIT"
@@ -75,54 +79,76 @@ grep -qF 'd|D) need dji4ghub && dji4ghub compact' "$APP_SRC/dji4ghub.py" \
     || bad "dji4ghub no longer adds the expected d key entry"
 
 echo "=== the two long dji4g actions get their own timeout (LOCAL PATCH) ==="
-# Upstream ran every menu key through run_dji4g's 60 s default. `connect` ends
-# in a dhclient lease plus a ping and a curl probe, and `debug connectivity` is
-# a 15-step sweep that repeats the same bring-up; the vendored dji4g puts the
+# Upstream runs every menu action through run_dji4g's 60 s default. `connect`
+# ends in a dhclient lease plus a ping and a curl probe, and `debug connectivity`
+# is a 15-step sweep that repeats the same bring-up; the vendored dji4g puts the
 # worst cases at ~85 s and ~100 s, so at 60 s both reported "command timed out"
 # on a working setup - and subprocess.run then killed sudo while the root-owned
 # dji4g underneath it kept running.
-grep -qF 'DEFAULT_KEY_TIMEOUT = 60.0' "$APP_SRC/dji4ghub.py" \
-    && ok "the short keys keep the upstream 60 s bound" \
-    || bad "DEFAULT_KEY_TIMEOUT is gone: the short keys lost their bound"
-kt=$(grep -oE 'KEY_TIMEOUTS: dict\[str, float\] = \{[^}]*\}' "$APP_SRC/dji4ghub.py")
-case "$kt" in
-    *'"1": 180.0'*'"7": 240.0'*)
-        ok "connect gets 180 s and the diagnostic 240 s (~2x the measured worst case)" ;;
-    *) bad "KEY_TIMEOUTS is not {\"1\": 180.0, \"7\": 240.0} (got ${kt:-nothing})" ;;
+grep -qF 'DEFAULT_ACTION_TIMEOUT = 60.0' "$APP_SRC/dji4ghub.py" \
+    && ok "every other action keeps the upstream 60 s bound" \
+    || bad "DEFAULT_ACTION_TIMEOUT is gone: the short actions lost their bound"
+grep -qF 'CONNECT_TIMEOUT = 180.0' "$APP_SRC/dji4ghub.py" \
+    && grep -qF 'DIAGNOSTIC_TIMEOUT = 240.0' "$APP_SRC/dji4ghub.py" \
+    && ok "connect gets 180 s and the diagnostic 240 s (~2x the measured worst case)" \
+    || bad "the long-action timeouts are not 180 s / 240 s"
+# Keyed on the ARGUMENT VECTOR, not the menu key: 2.10.0 groups the text menu
+# into SMS/Hotspot/System submenus and both dispatchers funnel through
+# _text_run_dji4g(args), which never sees the key that was pressed - so a
+# key-keyed table (what the 2.8.0 patch used) could not cover it.
+la=$(sed -n '/^LONG_ACTIONS = (/,/^)/p' "$APP_SRC/dji4ghub.py")
+case "$la" in
+    *'(["connect"], CONNECT_TIMEOUT'*'(["debug", "connectivity"], DIAGNOSTIC_TIMEOUT'*)
+        ok "the timeouts are keyed on the dji4g argument vector" ;;
+    *) bad "LONG_ACTIONS no longer maps connect / debug connectivity" ;;
 esac
-grep -qF 'result = run_dji4g(args, timeout=key_timeout(key))' "$APP_SRC/dji4ghub.py" \
-    && ok "the compact menu (what the panel runs) passes the per-key timeout" \
-    || bad "compact_menu no longer passes key_timeout(key)"
-grep -qF 'result = run_dji4g(args, timeout=key_timeout(choice))' "$APP_SRC/dji4ghub.py" \
-    && ok "the CLI menu passes the per-key timeout" \
-    || bad "menu_loop no longer passes key_timeout(choice)"
+# Two functions carry the patch and between them cover all three paths:
+# compact_menu.run_dji4g_action (the panel) and _text_run_dji4g (the CLI main
+# menu plus its submenus).
+n=$(grep -cF 'result = run_dji4g(args, timeout=action_timeout(args))' "$APP_SRC/dji4ghub.py")
+[ "$n" = 2 ] \
+    && ok "both the compact and the text runner pass action_timeout(args)" \
+    || bad "expected 2 action_timeout() call sites, found $n"
 # The regression that matters: a re-vendored dji4ghub.py brings the bare calls
-# back. run_dji4g_checked and run_dji4g_at forward an explicit timeout, so after
-# the patch nothing may call run_dji4g(args) with no timeout at all.
-bare=$(grep -c 'run_dji4g(args)$' "$APP_SRC/dji4ghub.py")
+# back. run_dji4g_checked and run_dji4g_at forward an explicit timeout and SMS
+# send is bounded by dji4g's own 15 s AT wait, so no action may be left bare.
+# The character class stops this matching _text_run_dji4g(args).
+bare=$(grep -cE '(^|[^_A-Za-z0-9])run_dji4g\(args\)$' "$APP_SRC/dji4ghub.py")
 [ "$bare" = 0 ] \
     && ok "no menu action is left on the bare 60 s default" \
     || bad "$bare action(s) still call run_dji4g(args) with no timeout"
-# The panel shows no progress while the child runs, so both long keys announce
-# themselves - on one line, inside the 53-column console.
+# The panel shows no progress while the child runs, so both long actions
+# announce themselves - on one line, inside the 53-column console.
 nh=0
 while IFS= read -r h; do
     nh=$((nh + 1))
     if [ "${#h}" -le 51 ]; then ok "hint fits the console (${#h} cols): $h"
     else bad "hint is ${#h} cols, too wide for the 53-column console: $h"; fi
-done < <(sed -n '/^KEY_TIMEOUT_HINTS/,/^}/p' "$APP_SRC/dji4ghub.py" \
-         | grep -oE '"\([^"]*\)"' | tr -d '"')
-[ "$nh" = 2 ] && ok "both long keys say how long they may take" \
+done < <(printf '%s\n' "$la" | grep -oE '"\([^"]*\)"' | tr -d '"')
+[ "$nh" = 2 ] && ok "both long actions say how long they may take" \
     || bad "expected 2 timeout hints, found $nh"
 n=$(grep -c 'LOCAL PATCH (CardputerZero)' "$APP_SRC/dji4ghub.py")
 [ "$n" -ge 3 ] && ok "the patch is marked in the file ($n LOCAL PATCH comments)" \
     || bad "expected >=3 LOCAL PATCH comments, found $n"
 grep -qF 'LOCALLY PATCHED' "$APP_SRC/UPSTREAM" \
-    && grep -qF 'b4f42fa620188bd8e683b9c9f39f9f67d5f12a1386cd73dabb28d27dbff3af6f' "$APP_SRC/UPSTREAM" \
-    && grep -qF '16923a35b0d837c19b76e29ad10a511cb413b7dce0473b259734c8680cb41790' "$APP_SRC/UPSTREAM" \
+    && grep -qF 'b89ec9b870f10336753597fcf9439abbd524d444ab216414de4a5b4351cb5478' "$APP_SRC/UPSTREAM" \
+    && grep -qF 'f8937397c649b67074e15f964473f55ce58c3a8aa0fc084de27515cd25e4eda8' "$APP_SRC/UPSTREAM" \
     && grep -q 'Local patch to dji4ghub.py' "$APP_SRC/UPSTREAM" \
     && ok "UPSTREAM records both blobs and documents the patch" \
     || bad "UPSTREAM does not document dji4ghub.py as patched with both blob hashes"
+
+echo "=== the compact screens still fit the 53x14 panel ==="
+# 2.10.0 added the grouped submenus. Measured from the renderers (header 4 +
+# ceil(items/2) + footer 3): main card 12 rows, SMS 9, Hotspot 9, System 10.
+grep -qF 'CARD_INNER = 51' "$APP_SRC/dji4ghub.py" \
+    && ok "the card is still 51 columns inside its borders (53 total)" \
+    || bad "CARD_INNER moved: the card no longer fits the 53-column console"
+grep -qF 'def render_compact_submenu(' "$APP_SRC/dji4ghub.py" \
+    && ok "the grouped submenus render through the compact card renderer" \
+    || bad "render_compact_submenu is gone: the 2.10.0 submenus changed shape"
+grep -qF 'the Cardputer console is 53 columns' "$APP_SRC/dji4ghub.py" \
+    && ok "upstream still documents the 53-column console" \
+    || bad "upstream's 53-column note is gone - re-measure the panel fit"
 
 echo "=== launcher: key d opens dji4ghub compact ==="
 grep -qF 'd|D) need dji4ghub && dji4ghub compact ;;  # DJI4GHUB_LAUNCHER' "$LAUNCHER" \
