@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.10.0"
+__version__ = "2.10.2"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -100,56 +100,37 @@ APN_EXAMPLES = (
 # one-shot from the UI; the watchdog can be started from a shell when wanted.
 CONNECT_ARGS = ["connect", "--route", "--no-reconnect"]
 
-# LOCAL PATCH (CardputerZero): timeouts for the two long-running dji4g actions.
-# Upstream runs every menu action through run_dji4g's default `timeout=60`,
-# which a working setup can exceed.  `dji4g connect --route --no-reconnect` ends
-# in a dhclient lease on the ECM interface (tens of seconds when the module gets
-# no offer), a `ping -c 2 -W 3` and a `curl --connect-timeout 5` public-IP
-# probe; `dji4g debug connectivity` is a 15-step sweep that repeats the same
-# bring-up and adds seven AT exchanges.  Worst cases measured from the vendored
-# dji4g are ~85 s and ~100 s, so these leave roughly 2x headroom while still
-# bounding the wait.  Every other action keeps the 60 s default - SMS send is
-# bounded by dji4g's own 15 s AT timeout and needs no more.
-#
-# A 60 s timeout was not only a bad message on the panel: run() uses
-# subprocess.run(timeout=...), which kills the direct child - sudo - while the
-# root-owned dji4g underneath it keeps running.
-#
-# Keyed on the argument vector rather than the menu key because v2.10.0 groups
-# the text menu into SMS/Hotspot/System submenus and both of them funnel through
-# _text_run_dji4g(args), which never sees the key that was pressed.
-#
-# Nothing here changes the process group, so Ctrl-C still delivers SIGINT to the
-# whole foreground group - dji4ghub, sudo and dji4g - and aborts a long run.
-# Putting the child in its own session so a timeout could kill it reliably would
-# break sudo's password prompt instead: a background process group cannot read
-# the terminal.
-DEFAULT_ACTION_TIMEOUT = 60.0
-CONNECT_TIMEOUT = 180.0
-DIAGNOSTIC_TIMEOUT = 240.0
-LONG_ACTIONS = (
-    (["connect"], CONNECT_TIMEOUT, "(up to a minute; Ctrl-C aborts)"),
-    (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT,
-     "(15 steps, several minutes; Ctrl-C aborts)"),
+# Long-running dji4g actions need well over the 20 s default ceiling.
+# `connect --route --no-reconnect` ends in a DHCP lease on the ECM interface
+# (tens of seconds when the module gets no offer), a `ping -c 2 -W 3` and a
+# `curl --connect-timeout 5` probe; `debug connectivity` is a 15-step sweep
+# that repeats the same bring-up and adds seven AT exchanges. Worst cases
+# derived from dji4g v2.0.0 are ~85 s and ~100 s, so these leave about 2x
+# headroom while still bounding the wait. The ceiling matters most on the
+# failure path - a missing offer or slow registration is exactly when a
+# diagnostic needs to finish rather than time out, and a timeout here kills
+# only the sudo child, leaving the root-owned dji4g running underneath it.
+CONNECT_TIMEOUT = 180
+DIAGNOSTIC_TIMEOUT = 240
+
+# LOCAL PATCH (CardputerZero): progress hints for the two long-running dji4g
+# actions. Upstream 2.10.2 owns the CONNECT_TIMEOUT (180 s) and
+# DIAGNOSTIC_TIMEOUT (240 s) ceilings and wires them through the compact menu,
+# both text menus and the GUI; this patch only adds the hint lines the console
+# panel and text menu show while those commands run. It does not touch the
+# timeout values.
+LONG_ACTION_HINTS = (
+    (["connect"], "(up to a minute; Ctrl-C aborts)"),
+    (["debug", "connectivity"], "(15 steps, several minutes; Ctrl-C aborts)"),
 )
 
 
-def _long_action(args):
-    head = list(args)
-    for prefix, timeout, hint in LONG_ACTIONS:
-        if head[:len(prefix)] == prefix:
-            return timeout, hint
-    return None
-
-
-def action_timeout(args) -> float:
-    hit = _long_action(args)
-    return hit[0] if hit else DEFAULT_ACTION_TIMEOUT
-
-
 def action_timeout_hint(args):
-    hit = _long_action(args)
-    return hit[1] if hit else None
+    head = list(args)
+    for prefix, hint in LONG_ACTION_HINTS:
+        if head[:len(prefix)] == prefix:
+            return hint
+    return None
 
 ICON_SVG = """\
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
@@ -295,7 +276,7 @@ def dji4g_prefix(noninteractive: bool = False) -> list[str]:
     return ["sudo", "-n"] if noninteractive else ["sudo"]
 
 
-def run_dji4g(args: list[str], timeout: float = 60, noninteractive: bool = False) -> Result:
+def run_dji4g(args: list[str], timeout: float = 20, noninteractive: bool = False) -> Result:
     return run(dji4g_prefix(noninteractive) + ["dji4g"] + args, timeout=timeout)
 
 
@@ -694,7 +675,7 @@ def sms_send_prompt() -> int:
         print()
         return 0
     print(f"--- Executing: sudo dji4g sms send {number} ---")
-    result = run_dji4g(["sms", "send", number, message])
+    result = run_dji4g(["sms", "send", number, message], timeout=60)
     print(result.out.strip() or "(no output)")
     print("---------------------------------")
     return 0 if result.ok else 1
@@ -2034,15 +2015,14 @@ def compact_menu(apn: str | None = None) -> int:
     current = apn or load_saved_apn() or DEFAULT_APN
     out = sys.stdout
 
-    def run_dji4g_action(args: list[str]) -> None:
+    def run_dji4g_action(args: list[str], timeout: float = 20) -> None:
         out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
-        # LOCAL PATCH (CardputerZero): see LONG_ACTIONS. The panel shows no
-        # progress while the child runs, so say how long it may take.
+        # LOCAL PATCH (CardputerZero): see LONG_ACTION_HINTS.
         hint = action_timeout_hint(args)
         if hint:
             out.write(hint + "\n")
         out.flush()
-        result = run_dji4g(args, timeout=action_timeout(args))
+        result = run_dji4g(args, timeout=timeout)
         out.write((result.out.strip() or "(no output)") + "\n")
         out.flush()
         wait_key()
@@ -2106,12 +2086,12 @@ def compact_menu(apn: str | None = None) -> int:
             out.flush()
             return 0
         if key in {"1", "2", "7"}:
-            args = {
-                "1": CONNECT_ARGS,
-                "2": ["disconnect"],
-                "7": ["debug", "connectivity"],
+            args, timeout = {
+                "1": (CONNECT_ARGS, CONNECT_TIMEOUT),
+                "2": (["disconnect"], 30),
+                "7": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
             }[key]
-            run_dji4g_action(args)
+            run_dji4g_action(args, timeout)
         elif key == "3":
             run_submenu(
                 "DJI 4G - SMS",
@@ -2205,13 +2185,13 @@ def _submenu_header(title: str, status: str | None = None) -> None:
         print(f" {status}")
 
 
-def _text_run_dji4g(args) -> None:
+def _text_run_dji4g(args, timeout: float = 20) -> None:
     print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
-    # LOCAL PATCH (CardputerZero): see LONG_ACTIONS.
+    # LOCAL PATCH (CardputerZero): see LONG_ACTION_HINTS.
     hint = action_timeout_hint(args)
     if hint:
         print(hint)
-    result = run_dji4g(args, timeout=action_timeout(args))
+    result = run_dji4g(args, timeout=timeout)
     print(result.out.strip() or "(no output)")
     print("---------------------------------")
 
@@ -2342,12 +2322,12 @@ def menu_loop(apn: str | None = None) -> int:
         elif choice == "5":
             text_system_menu()
         elif choice in {"1", "2", "7"}:
-            args = {
-                "1": CONNECT_ARGS,
-                "2": ["disconnect"],
-                "7": ["debug", "connectivity"],
+            args, timeout = {
+                "1": (CONNECT_ARGS, CONNECT_TIMEOUT),
+                "2": (["disconnect"], 30),
+                "7": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
             }[choice]
-            _text_run_dji4g(args)
+            _text_run_dji4g(args, timeout)
             _pause()
         elif choice == "8":
             print(f"\nCurrent APN: {current}")
@@ -2495,17 +2475,18 @@ def run_gui(apn: str | None = None) -> int:
 
         # -- command execution ----------------------------------------- #
 
-        def _run_command(self, args, timeout=60):
+        def _run_command(self, args, timeout=20):
             return run_dji4g(args, timeout=timeout, noninteractive=True)
 
-        def _execute(self, args):
-            result = self._run_command(args)
+        def _execute(self, args, timeout=20):
+            result = self._run_command(args, timeout=timeout)
             self._log_main(result.out.strip() or "(Command executed, no output)")
 
-        def _run_async(self, args):
+        def _run_async(self, args, timeout=20):
             self._append_log(f"--- Executing: sudo dji4g {' '.join(args)} ---")
             import threading
-            threading.Thread(target=self._execute, args=(args,), daemon=True).start()
+            threading.Thread(target=self._execute, args=(args, timeout),
+                             daemon=True).start()
 
         def _run_in_thread(self, fn, *args):
             import threading
@@ -2732,7 +2713,7 @@ def run_gui(apn: str | None = None) -> int:
             dialog.grab_set()
 
         def _send_sms_worker(self, phone, message):
-            result = self._run_command(["sms", "send", phone, message], timeout=120)
+            result = self._run_command(["sms", "send", phone, message], timeout=60)
             self._log_main(result.out.strip() or "(no output)")
 
         def _open_sms_inbox(self):
@@ -2856,10 +2837,10 @@ def run_gui(apn: str | None = None) -> int:
             )
 
         def on_connect(self):
-            self._run_async(CONNECT_ARGS)
+            self._run_async(CONNECT_ARGS, CONNECT_TIMEOUT)
 
         def on_disconnect(self):
-            self._run_async(["disconnect"])
+            self._run_async(["disconnect"], 30)
 
         def on_status(self):
             self._run_async(["status"])
