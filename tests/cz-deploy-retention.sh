@@ -37,7 +37,13 @@ LOSETUP_OUTPUT="$WORK/losetup.txt"
 : > "$LOSETUP_OUTPUT"
 export LOSETUP_OUTPUT PATH="$STUB:$PATH"
 
-IMG_NAME="cardputerzero-v5-console"
+# Derive the name the real build would use, rather than hardcoding one: a
+# literal "cardputerzero-v5-console" here went stale when IMG_NAME gained the
+# %v placeholder, and the retention block globs on IMG_NAME, so a stale harness
+# value can pass while the real prune matches nothing.
+IMG_NAME=$(grep -m1 '^IMG_NAME=' "$HERE/../config.example" | sed "s/^IMG_NAME='//; s/'\$//")
+IMG_NAME="${IMG_NAME//\%v/$(tr -d '[:space:]' < "$HERE/../VERSION")}"
+[ -n "$IMG_NAME" ] || { echo "FAIL: could not derive IMG_NAME from config.example"; exit 1; }
 
 # mkset <dir> <stem> <mtime> — a full artifact set, all members equally old.
 mkset() {

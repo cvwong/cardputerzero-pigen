@@ -1,4 +1,9 @@
-IMG_NAME='cardputerzero-v5-console'
+# %v is substituted at build time with the tracked VERSION file (MAJOR.MINOR),
+# so artifacts read ...-cardputerzero-1.0-console-<hash>-lite.img. The build
+# cache deliberately drops %v and stays work/cardputerzero-console, so bumping
+# the version does not discard the stage caches. See build.sh's CZ_VERSION block
+# and docs/VERSIONING.md for the bump rule.
+IMG_NAME='cardputerzero-%v-console'
 RELEASE='trixie'
 DEPLOY_COMPRESSION='xz'
 COMPRESSION_LEVEL=6

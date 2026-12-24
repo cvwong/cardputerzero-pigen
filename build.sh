@@ -186,6 +186,25 @@ export USE_QEMU="${USE_QEMU:-0}"
 # nothing between here and there depends on the ordering.
 export GIT_HASH=${GIT_HASH:-"$(git rev-parse HEAD)"}
 export IMG_DATE="${IMG_DATE:-"$(date +%Y-%m-%d)"}"
+# Release version, from the tracked VERSION file at the repo root. It cannot
+# live in `config`: that file is gitignored, so a version kept there would not
+# travel with the repo. IMG_NAME may carry a literal %v, substituted below.
+export CZ_VERSION="${CZ_VERSION:-"$(tr -d '[:space:]' < "${BASE_DIR}/VERSION" 2>/dev/null)"}"
+if ! printf '%s' "$CZ_VERSION" | grep -qE '^[0-9]+\.[0-9]+$'; then
+	echo "ERROR: VERSION must be MAJOR.MINOR, e.g. 1.0 (got '${CZ_VERSION}')" >&2
+	exit 1
+fi
+# Derive the cache name from the template BEFORE resolving %v, then squeeze the
+# dash it leaves behind: WORK_DIR must not depend on the version, or every bump
+# would discard the stage caches and turn a ~12 min build into a full
+# debootstrap-plus-downloads run.
+WORK_NAME="${IMG_NAME//\%v/}"
+WORK_NAME="${WORK_NAME//--/-}"
+# Resolve %v in place. IMG_NAME also feeds the stale-artifact prune globs in
+# export-image and the SBOM --source-name, so leaving a literal %v in it would
+# make those match nothing and silently stop pruning.
+IMG_NAME="${IMG_NAME//\%v/$CZ_VERSION}"
+export IMG_NAME WORK_NAME
 # Carry the commit in the filename. IMG_DATE is date-only, so every build on the
 # same day produced the same name and silently overwrote the previous image:
 # three builds on 2026-11-27 all wrote 2026-11-27-cardputerzero-v5-console-lite.img
@@ -196,7 +215,7 @@ export IMG_FILENAME="${IMG_FILENAME:-"${IMG_DATE}-${IMG_NAME}-${GIT_HASH:0:7}"}"
 export ARCHIVE_FILENAME="${ARCHIVE_FILENAME:-"image_${IMG_DATE}-${IMG_NAME}-${GIT_HASH:0:7}"}"
 
 export SCRIPT_DIR="${BASE_DIR}/scripts"
-export WORK_DIR="${WORK_DIR:-"${BASE_DIR}/work/${IMG_NAME}"}"
+export WORK_DIR="${WORK_DIR:-"${BASE_DIR}/work/${WORK_NAME}"}"
 export DEPLOY_DIR=${DEPLOY_DIR:-"${BASE_DIR}/deploy"}
 
 # DEPLOY_ZIP was deprecated in favor of DEPLOY_COMPRESSION

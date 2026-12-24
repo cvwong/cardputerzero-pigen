@@ -32,7 +32,11 @@ exit 0
 EOF
 chmod +x "$STUB/losetup"
 
-NAME=cardputerzero-v5-console
+# Derived, not hardcoded: prerun.sh prunes on *${IMG_NAME}*, so a stale literal
+# here would keep passing after the real name changed shape.
+NAME=$(grep -m1 '^IMG_NAME=' "$HERE/../config.example" | sed "s/^IMG_NAME='//; s/'\$//")
+NAME="${NAME//\%v/$(tr -d '[:space:]' < "$HERE/../VERSION")}"
+[ -n "$NAME" ] || { echo "FAIL: could not derive IMG_NAME from config.example"; exit 1; }
 S="$WORK/export-image"
 
 mkimg() { # $1 = basename without extension

@@ -73,6 +73,10 @@ if ! [ -L "${ROOTFS_DIR}/boot/issue.txt" ]; then
 fi
 
 cp "$ROOTFS_DIR/etc/rpi-issue" "$INFO_FILE"
+# The release version, so the artifact set is self-describing and the device's
+# /etc/cz/version can be checked against it without correlating the git stamp.
+: "${CZ_VERSION:?CZ_VERSION is not set - build.sh must export it from VERSION}"
+printf 'CardputerZero version: %s\n' "$CZ_VERSION" >> "$INFO_FILE"
 
 {
 	if [ -f "$ROOTFS_DIR/usr/share/doc/raspberrypi-kernel/changelog.Debian.gz" ]; then

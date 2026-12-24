@@ -23,6 +23,13 @@ install -D -m 0644 files/10-cz-monitor.conf \
 # own copies stay exactly as shipped and can never prompt about them.
 install -D -m 0644 files/issue.monitor "${ROOTFS_DIR}/etc/cz/issue.monitor"
 install -D -m 0644 files/issue.ssh     "${ROOTFS_DIR}/etc/cz/issue.ssh"
+# Release version, readable on the device as /etc/cz/version, so "which release
+# is on this card" is a `cat` instead of correlating /etc/rpi-issue's git stamp
+# against the repo by hand. CZ_VERSION comes from the tracked VERSION file and
+# is exported by build.sh; fail loudly rather than write an empty file.
+: "${CZ_VERSION:?CZ_VERSION is not set - build.sh must export it from VERSION}"
+printf '%s\n' "${CZ_VERSION}" > "${ROOTFS_DIR}/etc/cz/version"
+chmod 0644 "${ROOTFS_DIR}/etc/cz/version"
 install -D -m 0644 files/99-cz-banner.conf \
   "${ROOTFS_DIR}/etc/ssh/sshd_config.d/99-cz-banner.conf"
 # Earlier builds sed-ed `Banner /etc/issue.net` into the packaged sshd_config.
