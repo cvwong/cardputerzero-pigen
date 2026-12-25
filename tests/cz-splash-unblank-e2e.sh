@@ -24,20 +24,29 @@ cat > "$MOCK/python3" <<'EOF'
 #!/bin/bash
 all="$*"
 # Snapshot whether anything has been written to the console at each ioctl, so the
-# test can prove the clear lands between the KD_TEXT restore and the unblank
-# rather than merely existing somewhere in the script.
+# test can prove where the clears sit rather than merely that they exist.
 tty_state() {
     if [ -s "${CZ_SPLASH_TTY:-/dev/null}" ]; then echo yes; else echo no; fi
 }
+# At the KD_TEXT restore the mock appends a marker to the scratch console. Since
+# clear_console writes with `>` (truncating), the marker survives to the unblank
+# ONLY if no clear ran after the restore - which is how the post-restore clear is
+# proven, given both clears write identical bytes.
 case "$all" in
   *0x4611*) printf 'FBIOBLANK %s\n' "${@: -1}" >> "$CZ_TEST_CALLS"
-            printf 'TTY_WRITTEN_AT_UNBLANK %s\n' "$(tty_state)" >> "$CZ_TEST_CALLS" ;;
+            printf 'TTY_WRITTEN_AT_UNBLANK %s\n' "$(tty_state)" >> "$CZ_TEST_CALLS"
+            if grep -qF -- "${CZ_TEST_MARK:-@@MARK@@}" "${CZ_SPLASH_TTY:-/dev/null}" 2>/dev/null; then
+                printf 'MARKER_SURVIVED_TO_UNBLANK yes\n' >> "$CZ_TEST_CALLS"
+            else
+                printf 'MARKER_SURVIVED_TO_UNBLANK no\n' >> "$CZ_TEST_CALLS"
+            fi ;;
   # The mode is the LAST argument, not something to search the script text for:
   # the embedded python contains sys.argv[1]=="g", so grepping $* for "g" would
   # report graphics on every call.
   *0x4B3A*) if [ "${@: -1}" = g ]; then printf 'KDSETMODE graphics\n' >> "$CZ_TEST_CALLS"
             else printf 'KDSETMODE text\n' >> "$CZ_TEST_CALLS"
                  printf 'TTY_WRITTEN_AT_KDTEXT %s\n' "$(tty_state)" >> "$CZ_TEST_CALLS"
+                 printf '%s' "${CZ_TEST_MARK:-@@MARK@@}" >> "${CZ_SPLASH_TTY:-/dev/null}" 2>/dev/null || true
             fi ;;
 esac
 exit 0
@@ -63,6 +72,9 @@ export CZ_SPLASH_MAX=0
 # the escape codes never reach the terminal this test is running in.
 export CZ_SPLASH_TTY="$WORK/tty1"
 : > "$CZ_SPLASH_TTY"
+# Written into the scratch console by the mocked python3 at the KD_TEXT restore;
+# see the mock. Exported because the mock is a child process.
+export CZ_TEST_MARK='@@KDTEXT@@'
 
 echo "=== run the splash to completion ==="
 out=$(bash "$CZ" 2>&1); rc=$?
@@ -101,12 +113,13 @@ echo "=== the exit trap clears the console before unblanking ==="
 # came back over the logo and stayed until cz-firstboot or agetty replaced it:
 # observed on the device 2026-12-25 as splash -> e2fsck screen -> login prompt.
 #
-# The clear has to sit BETWEEN the KD_TEXT restore and the unblank. Before the
-# restore, fbcon's redraw would overwrite it; after the unblank, the text would be
-# visible on a lit panel first. Both orderings are asserted, not just the clear's
-# existence. The scratch console is truncated first, so "written" means "written by
-# this run" - `>` in clear_console would otherwise hide a missing write behind an
-# earlier run's bytes.
+# A single clear after the restore only shortened that: the redraw makes the old
+# buffer visible, so the window is as wide as whatever runs next, and setfont's
+# process startup made it long enough to see ("something appear but it so fast i
+# cannot catch it"). So the script now clears on BOTH sides of the restore and
+# runs setfont after. All three properties are asserted here: a clear before the
+# restore, a clear after it, and nothing between the restore and that clear.
+# The scratch console is truncated first so "written" means "written by this run".
 : > "$CZ_TEST_CALLS"; : > "$CZ_SPLASH_TTY"
 bash "$CZ" >/dev/null 2>&1
 esc=$(od -An -c "$CZ_SPLASH_TTY" 2>/dev/null | tr -s ' ')
@@ -114,12 +127,38 @@ case "$esc" in
     *'033 [ 2 J 033 [ H'*) ok "clears the screen and homes the cursor (ESC[2J ESC[H)" ;;
     *) bad "console was not cleared with ESC[2J ESC[H, got: [$esc]" ;;
 esac
-case "$(calls)" in *"TTY_WRITTEN_AT_KDTEXT no"*)
-    ok "the console is still untouched when KD_TEXT is restored" ;;
-    *) bad "the clear precedes the KD_TEXT restore - fbcon's redraw would overwrite it" ;; esac
+case "$esc" in
+    *"$CZ_TEST_MARK"*) bad "the mock's KD_TEXT marker is still on the console at the end" ;;
+    *) ok "the console ends holding only the clear" ;;
+esac
+case "$(calls)" in *"TTY_WRITTEN_AT_KDTEXT yes"*)
+    ok "a clear runs BEFORE the KD_TEXT restore, so fbcon redraws an empty buffer" ;;
+    *) bad "nothing cleared the console before the restore - the redraw shows the old text" ;; esac
+# The marker the mock writes at the restore is wiped only by a later clear, and
+# clear_console truncates with `>`, so identical bytes from two clears are still
+# distinguishable in time.
+case "$(calls)" in *"MARKER_SURVIVED_TO_UNBLANK no"*)
+    ok "a clear also runs AFTER the restore (it wiped the marker)" ;;
+    *) bad "no clear after the KD_TEXT restore - the marker survived to the unblank" ;; esac
 case "$(calls)" in *"TTY_WRITTEN_AT_UNBLANK yes"*)
-    ok "the clear lands before the unblank, while the panel is still blanked" ;;
-    *) bad "the console was still empty at the unblank - the clear comes too late" ;; esac
+    ok "the console holds the clear, not the marker, at the unblank" ;;
+    *) bad "the console was empty at the unblank - the clear comes too late" ;; esac
+# The window that was actually visible is the source-order one: any command
+# between the restore and the second clear is how long the old text stays on
+# screen, so assert adjacency and not merely relative order.
+awk '/^  vtmode t$/{getline nxt; found = (nxt == "  clear_console")} END{exit !found}' "$CZ" \
+    && ok "clear_console is the very next command after the KD_TEXT restore" \
+    || bad "something runs between vtmode t and clear_console - that gap is the visible flash"
+cl=$(grep -n '^  clear_console$' "$CZ" | tail -1 | cut -d: -f1)
+sf=$(grep -n '^  setfont -C /dev/tty1' "$CZ" | head -1 | cut -d: -f1)
+if [ -n "$cl" ] && [ -n "$sf" ] && [ "$cl" -lt "$sf" ]; then
+    ok "setfont runs after the clear (line $cl < $sf), so its startup is not the window"
+else
+    bad "setfont runs before the clear (setfont ${sf:-none}, clear ${cl:-none}) - its startup is the window"
+fi
+n=$(grep -c '^  clear_console$' "$CZ")
+[ "$n" = 2 ] && ok "clear_console is called on both sides of the restore (2 calls)" \
+    || bad "expected 2 clear_console calls in restore_console, found $n"
 grep -qE '^TTY=\$\{CZ_SPLASH_TTY:-/dev/tty1\}$' "$CZ" \
     && ok "the clear target defaults to /dev/tty1 and stays overridable" \
     || bad "TTY is not \${CZ_SPLASH_TTY:-/dev/tty1} - the test would write to the real console"

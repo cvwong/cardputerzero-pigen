@@ -91,9 +91,21 @@ clear_console() {
 # is what powers it down, instead of leaving either a theory.
 restore_console() {
   local b="$SYSFS/${FB##*/}/blank"
-  vtmode t
-  setfont -C /dev/tty1 "$CZ_FONT" 2>/dev/null
+  # Clear once BEFORE the KD_TEXT restore, so the console buffer fbcon redraws
+  # from is already empty, and once immediately AFTER, because a write made while
+  # the VT is in KD_GRAPHICS may never be processed at all.
+  #
+  # Nothing may run between the restore and the second clear. The restore is what
+  # makes the old buffer visible, so every fork/exec in between is exactly how
+  # long the initramfs text stays on screen - and setfont used to sit there, whose
+  # process startup made the flash long enough to see (reported on the device
+  # 2026-12-25 as "something appear but it so fast i cannot catch it"). It now
+  # runs after, redrawing an already-empty console in the right font. The gap is
+  # a shell builtin write instead, i.e. under one frame.
   clear_console
+  vtmode t
+  clear_console
+  setfont -C /dev/tty1 "$CZ_FONT" 2>/dev/null
   echo "cz-splash: panel=$FB blank before unblank=$(cat "$b" 2>/dev/null)"
   unblank
   echo "cz-splash: blank after unblank=$(cat "$b" 2>/dev/null)"
