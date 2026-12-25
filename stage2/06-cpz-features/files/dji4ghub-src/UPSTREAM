@@ -30,12 +30,20 @@ History of the pin
   2.10.2  ce58809016fa4b4860cd2c42a78d8a32935eb183  upstream fixed the timeout
           half; the hint half was still carried locally in 3d4f9ea (patched
           blob d73ccc2d8290dba12b4299fe6425803770c08eeb608142fa4ab66ffc5a39061b).
+          A verbatim 2.10.2 (blob 68214bf2b4f16635529fc9e892201233b7ab8c88b03e
+          90f5717ea74421752791) was prepared on the superseded local commit
+          3e240ff, never pushed and now only in the reflog; it briefly lost the
+          hints, which is why 2.10.3 was needed.
   2.10.3  591f77363277075feb106f1ae5ea74b7d39edefb  verbatim. Adds the second
           half of what the local patch used to do: a one-line hint under the
-          "--- Executing ---" banner for the two long actions.
+          "--- Executing ---" banner for the two long actions. Blob
+          ee30556296a2623ec4bfc64ea7ff158d9891f81bd4bf8a2da839646e631c68a7.
+          Shipped in image v1.1 (ca55b4f).
   2.11.0  9e225ab4f83fb110c0773884e70232d31464eefb  verbatim, current. Adds SMS
-          delete, a paged 8-per-page text/compact inbox, and a GUI Delete
-          button plus message-body scrollbar.
+          delete (`sms delete INDEX [--yes]`) and an 8-per-page inbox pager with
+          n/p/d and read-on-number in the text and compact menus; the GUI inbox
+          gains a Delete button and a body scrollbar. Blob
+          71497da2654f09f4e42d858788820835f208f774a29fa43b2e8f606306ea80c8.
 
 What 2.11.0 adds
 ----------------
@@ -45,9 +53,12 @@ a GUI Delete button. The text/compact inbox now pages 8 messages at a time with
 on the same receive storage (CPMS <mem3>) as reading and adds no dji4g
 subcommand, so the dji4g pin and build-time patch anchors do not move.
 
-The 21 compatibility anchors listed under 2.10.3 below are unchanged; the
-2.11.0 diff is confined to the SMS/console/GUI code, README and tests. The
-image is still CLI-only.
+SMS list/read and Send SMS are not new here: they have shipped since 2.10.0, so
+image v1.1 already had them at key `d` -> `3`. Delete and paging are the delta.
+
+The 21 compatibility anchors listed in "What was checked before taking 2.11.0"
+below are unchanged; the 2.11.0 diff is confined to the SMS/console/GUI code,
+README and tests. The image is still CLI-only.
 
 Why the local patch existed, and why it is gone
 -----------------------------------------------
@@ -83,12 +94,12 @@ the 20 s default stays silent, so the banner does not cry wolf on a quick status
 check. Upstream's suite went 149 -> 154 with it. Nothing of the original local
 patch remains unaccounted for.
 
-What was checked before taking 2.10.3
+What was checked before taking 2.11.0
 -------------------------------------
 Compared by ast source segment, not by line range - a range between two `def`s
 over-captures neighbouring functions and twice reported a false "CHANGED":
 
-  * 2.10.2 -> 2.10.3 changes NONE of the 21 pieces this image depends on:
+  * 2.10.3 -> 2.11.0 changes NONE of the 21 pieces this image depends on:
     `_AT_HELPER_TEMPLATE`, `_SMS_HELPER_TEMPLATE`, `_patch_scan_order`,
     `_patch_at_helper`, `_patch_sms_helper`, `patch_dji4g_source`,
     `render_udev_rule`, `patch_cardputer_launcher_source`,
@@ -97,24 +108,59 @@ over-captures neighbouring functions and twice reported a false "CHANGED":
     `CARD_LAUNCHER_MARKER`, `CARD_INNER`, `CONNECT_ARGS`, `DEFAULT_APN`,
     `CONNECT_TIMEOUT` and `DIAGNOSTIC_TIMEOUT` are all identical, and LICENSE is
     unchanged. So 01-run.sh and 99-dji4g-hub.rules needed no edit. (The same
-    comparison for 2.10.1 -> 2.10.2 found only the two timeout constants.)
-  * No new dji4g subcommand is required anywhere in 2.10.x, so the separate
-    dji4g pin (see ../dji4g-src/UPSTREAM) does not move and there is no version
-    skew. The SMS inbox reads the AT port through run_dji4g_at, which lands in
-    the `_at_send_raw` our build-time patch replaces.
+    comparison for 2.10.2 -> 2.10.3 also found nothing; 2.10.1 -> 2.10.2 found
+    only the two timeout constants.)
+  * Stronger than the segment diff for the one piece the build executes: both
+    versions' `patch_dji4g_source` were run over the vendored dji4g and produce
+    a BYTE-IDENTICAL patched backend (c6dd4f84cb30ae0bdf9f559f70c269b89882d732f
+    5fc84ace259a4102cf9a673), the three markers `DJI4G_PATCH_MARKER`,
+    `DJI4G_HELPER_MARKER` and `DJI4G_SMS_MARKER` are unchanged, and the patch is
+    still idempotent. So 01-run.sh's build-time patch and its marker check
+    behave exactly as they did for 2.10.3.
+  * No new dji4g subcommand is required, so the separate dji4g pin (see
+    ../dji4g-src/UPSTREAM) does not move and there is no version skew. The whole
+    SMS surface - list, read and now delete - is driven by dji4ghub.py's OWN
+    Python AT helpers (`find_at_port`, `_open_at_port`, `_read_at_cmd`,
+    `_collect_at_quiet`) speaking `AT+CMGL` / `AT+CMGR` / `AT+CMGD` on the port
+    it opens with `os.open(port, O_RDWR|O_NOCTTY|O_NONBLOCK)`. The only dji4g
+    subcommand the SMS menu uses is still `sms send`.
+
+    CORRECTION to the note written for 2.10.3, which claimed the inbox "reads
+    the AT port through run_dji4g_at, which lands in the `_at_send_raw` our
+    build-time patch replaces". It does not: `run_dji4g_at` serves the IMSI,
+    APN (AT+QICSGP), AT+CFUN=1,1 and AT+QCFG="usbnet" calls, and nothing in the
+    SMS path touches it or the patched shell helper. The two `find_at_port`s -
+    dji4ghub's Python one and dji4g's bash one, which our patch reorders - are
+    unrelated same-named functions. The consequence is unchanged (the backend
+    pin does not move) but the reason is different, and the direct `os.open`
+    means SMS needs the caller in the `dialout` group rather than root;
+    stage2/01-sys-tweaks adds the login user to it.
   * `CARD_LAUNCHER` and the `DJI4GHUB_LAUNCHER` marker are unchanged, so
     `dji4ghub install --target cardputer-zero` still recognises our launcher
     entry instead of patching it a second time.
+  * Upstream's own suite was run at 9e225ab in a throwaway venv: 163 passed,
+    matching the commit's "9 new tests (163 total)" against 2.10.3's 154.
 
 Panel fit, measured from the renderers (the console is 53 columns x 14 rows):
 main compact card 12 rows, submenus 9 (SMS), 9 (Hotspot) and 10 (System) as
 header 4 + ceil(items/2) + footer 3. `CARD_INNER` is still 51, so 53 columns
-including borders. The scrolling dialogs (SMS inbox, send SMS, hotspot settings)
-are not fixed-height cards and have never been rendered on the panel. The hints
-are printed on the command-output screens, not as card rows, so these card sizes
-are unchanged by 2.10.3. The 2.11.0 paged inbox is plain console output, not a
-fixed card: its lines are capped at 52 columns and a page holds 8 messages,
-leaving room for the header, page hint and prompt in 14 rows.
+including borders. The card renderers are byte-identical to 2.10.3, so none of
+those sizes move and the SMS submenu still has the same three entries. The hints
+are printed on the command-output screens, not as card rows, so they change no
+card size either.
+
+The scrolling dialogs (SMS inbox, send SMS, hotspot settings) are not
+fixed-height cards and have never been rendered on the panel, so 2.11.0's paged
+inbox was measured from the functions rather than assumed: a full page is 11
+rows (header + 8 messages + the n/p hint + the prompt) of the 14 available,
+`SMS_INBOX_PAGE_SIZE` is 8, `sms_inbox_line` hard-caps every row at 52 of the 53
+columns via `[:width]`, the header is 38 columns even at 99 messages over 13
+pages, and the prompt is 40 columns. Two upstream sizing choices are noted here
+rather than fixed: `sms_inbox_line` truncates the timestamp to 14 characters, so
+the seconds are cut ("2026/12/25 20:"), and a long sender squeezes the body
+preview down to its 4-character floor ("X..."). The read-a-message and
+post-delete screens are unbounded in height (message body, then a `wait_key`
+press-any-key prompt) and scroll, as they did before.
 
 The image remains CLI-only: 00-packages installs no python3-tk and 01-run.sh
 installs no dji4g-gui wrapper, so the launcher runs `dji4ghub compact` and the

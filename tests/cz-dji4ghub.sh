@@ -59,12 +59,21 @@ check_sha "$BACK_SRC" LICENSE     d5cc4e65a7b0ab95080cf8b0f89b61459a57f765dfdbba
 grep -qF '__version__ = "2.11.0"' "$APP_SRC/dji4ghub.py" \
     && ok "the front end is the pinned 2.11.0" \
     || bad "dji4ghub.py is not 2.11.0 - UPSTREAM's commit and this file disagree"
-grep -qF "$DJI4GHUB_COMMIT" "$APP_SRC/UPSTREAM" \
-    && ok "dj4ghub UPSTREAM records the pinned commit" \
-    || bad "dj4ghub UPSTREAM does not name $DJI4GHUB_COMMIT"
-grep -qF "$DJI4G_COMMIT" "$BACK_SRC/UPSTREAM" \
-    && ok "dji4g UPSTREAM records the pinned commit" \
-    || bad "dji4g UPSTREAM does not name $DJI4G_COMMIT"
+# Anchored on the header line, not the bare hash: UPSTREAM's pin-history section
+# also names the current commit, so an unanchored grep kept passing with the
+# header reverted to the previous pin (mutation-tested).
+grep -qE "^Commit    ${DJI4GHUB_COMMIT}\$" "$APP_SRC/UPSTREAM" \
+    && ok "dj4ghub UPSTREAM's header names the pinned commit" \
+    || bad "dj4ghub UPSTREAM's header does not name $DJI4GHUB_COMMIT"
+grep -qE "^Commit    ${DJI4G_COMMIT}\$" "$BACK_SRC/UPSTREAM" \
+    && ok "dji4g UPSTREAM's header names the pinned commit" \
+    || bad "dji4g UPSTREAM's header does not name $DJI4G_COMMIT"
+# Derived from the blob, so a stale Version line cannot sit next to a fresh
+# file. The literal check above still pins which version we mean to ship.
+v=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' "$APP_SRC/dji4ghub.py" | head -1)
+[ -n "$v" ] && grep -qE "^Version   ${v}\$" "$APP_SRC/UPSTREAM" \
+    && ok "dj4ghub UPSTREAM's version matches the vendored file ($v)" \
+    || bad "dj4ghub UPSTREAM's version is not ${v:-unreadable} - header and blob disagree"
 # dji4g is the one file that is not shipped verbatim: the build applies
 # dj4ghub's patch to it. UPSTREAM must say so, or the hash above reads as if the
 # patched backend came straight from upstream.
