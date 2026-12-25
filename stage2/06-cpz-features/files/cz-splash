@@ -33,6 +33,11 @@ FB=${CZ_SPLASH_FB:-$(panel_fb)}
 IMG=${CZ_SPLASH_IMG:-/usr/share/cz/cz-splash.rgb565}
 PING=${CZ_SPLASH_PING:-/usr/share/cz/cz-ping.wav}
 CZ_FONT=${CZ_FONT:-/usr/share/consolefonts/Lat15-Terminus12x6.psf.gz}
+# Console cleared on the way out. Overridable for the same reason the knobs above
+# are: the e2e test must not write escape codes into the terminal running it.
+# vtmode() and setfont keep their own /dev/tty1 - both are inert under that
+# test's mocked python3 and setfont.
+TTY=${CZ_SPLASH_TTY:-/dev/tty1}
 MIN_SHOW=${CZ_SPLASH_MIN:-1}
 MAX_WAIT=${CZ_SPLASH_MAX:-15}
 # What the splash waits for before handing over to getty. This used to be
@@ -69,6 +74,18 @@ except Exception:
     pass' "$FB" 2>/dev/null
 }
 
+# Restoring KD_TEXT re-attaches fbcon, which redraws the console scrollback - and
+# that buffer still holds whatever the initramfs printed, e2fsck's version banner
+# and "rootfs: clean, ..." line included. Nothing of ours ever cleared it, so the
+# boot text came back over the logo and stayed until cz-firstboot or agetty
+# replaced it (observed on the device 2026-12-25: splash, then the e2fsck screen
+# again, then the login prompt). Wipe it between the KD_TEXT restore and the
+# unblank, while the panel is still at blank=4: the redraw and the clear are then
+# both invisible, and the unblank reveals an empty console.
+clear_console() {
+  printf '\033[2J\033[H' > "$TTY" 2>/dev/null || true
+}
+
 # Log the panel device and its blank state either side of the unblank, so the
 # journal shows which framebuffer was chosen and whether the graphics blit really
 # is what powers it down, instead of leaving either a theory.
@@ -76,6 +93,7 @@ restore_console() {
   local b="$SYSFS/${FB##*/}/blank"
   vtmode t
   setfont -C /dev/tty1 "$CZ_FONT" 2>/dev/null
+  clear_console
   echo "cz-splash: panel=$FB blank before unblank=$(cat "$b" 2>/dev/null)"
   unblank
   echo "cz-splash: blank after unblank=$(cat "$b" 2>/dev/null)"

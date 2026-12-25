@@ -23,13 +23,22 @@ export CZ_TEST_CALLS="$WORK/calls.log"
 cat > "$MOCK/python3" <<'EOF'
 #!/bin/bash
 all="$*"
+# Snapshot whether anything has been written to the console at each ioctl, so the
+# test can prove the clear lands between the KD_TEXT restore and the unblank
+# rather than merely existing somewhere in the script.
+tty_state() {
+    if [ -s "${CZ_SPLASH_TTY:-/dev/null}" ]; then echo yes; else echo no; fi
+}
 case "$all" in
-  *0x4611*) printf 'FBIOBLANK %s\n' "${@: -1}" >> "$CZ_TEST_CALLS" ;;
+  *0x4611*) printf 'FBIOBLANK %s\n' "${@: -1}" >> "$CZ_TEST_CALLS"
+            printf 'TTY_WRITTEN_AT_UNBLANK %s\n' "$(tty_state)" >> "$CZ_TEST_CALLS" ;;
   # The mode is the LAST argument, not something to search the script text for:
   # the embedded python contains sys.argv[1]=="g", so grepping $* for "g" would
   # report graphics on every call.
   *0x4B3A*) if [ "${@: -1}" = g ]; then printf 'KDSETMODE graphics\n' >> "$CZ_TEST_CALLS"
-            else printf 'KDSETMODE text\n' >> "$CZ_TEST_CALLS"; fi ;;
+            else printf 'KDSETMODE text\n' >> "$CZ_TEST_CALLS"
+                 printf 'TTY_WRITTEN_AT_KDTEXT %s\n' "$(tty_state)" >> "$CZ_TEST_CALLS"
+            fi ;;
 esac
 exit 0
 EOF
@@ -50,6 +59,10 @@ export CZ_SPLASH_FB="$FB"
 export CZ_SPLASH_IMG="$WORK/nonexistent.rgb565"
 export CZ_SPLASH_MIN=0
 export CZ_SPLASH_MAX=0
+# The splash clears the console on its way out. Point that at a scratch file so
+# the escape codes never reach the terminal this test is running in.
+export CZ_SPLASH_TTY="$WORK/tty1"
+: > "$CZ_SPLASH_TTY"
 
 echo "=== run the splash to completion ==="
 out=$(bash "$CZ" 2>&1); rc=$?
@@ -80,6 +93,41 @@ case "$out" in *"blank before unblank="*) ok "logs blank state before unblanking
     *) bad "no before/after blank logging - cannot diagnose on device" ;; esac
 case "$out" in *"blank after unblank="*) ok "logs blank state after unblanking" ;;
     *) bad "no after-unblank logging" ;; esac
+
+echo "=== the exit trap clears the console before unblanking ==="
+# Restoring KD_TEXT re-attaches fbcon, which redraws the console scrollback - and
+# that buffer still holds the initramfs's own output, e2fsck's version banner and
+# "rootfs: clean, ..." line among it. Nothing of ours cleared it, so the boot text
+# came back over the logo and stayed until cz-firstboot or agetty replaced it:
+# observed on the device 2026-12-25 as splash -> e2fsck screen -> login prompt.
+#
+# The clear has to sit BETWEEN the KD_TEXT restore and the unblank. Before the
+# restore, fbcon's redraw would overwrite it; after the unblank, the text would be
+# visible on a lit panel first. Both orderings are asserted, not just the clear's
+# existence. The scratch console is truncated first, so "written" means "written by
+# this run" - `>` in clear_console would otherwise hide a missing write behind an
+# earlier run's bytes.
+: > "$CZ_TEST_CALLS"; : > "$CZ_SPLASH_TTY"
+bash "$CZ" >/dev/null 2>&1
+esc=$(od -An -c "$CZ_SPLASH_TTY" 2>/dev/null | tr -s ' ')
+case "$esc" in
+    *'033 [ 2 J 033 [ H'*) ok "clears the screen and homes the cursor (ESC[2J ESC[H)" ;;
+    *) bad "console was not cleared with ESC[2J ESC[H, got: [$esc]" ;;
+esac
+case "$(calls)" in *"TTY_WRITTEN_AT_KDTEXT no"*)
+    ok "the console is still untouched when KD_TEXT is restored" ;;
+    *) bad "the clear precedes the KD_TEXT restore - fbcon's redraw would overwrite it" ;; esac
+case "$(calls)" in *"TTY_WRITTEN_AT_UNBLANK yes"*)
+    ok "the clear lands before the unblank, while the panel is still blanked" ;;
+    *) bad "the console was still empty at the unblank - the clear comes too late" ;; esac
+grep -qE '^TTY=\$\{CZ_SPLASH_TTY:-/dev/tty1\}$' "$CZ" \
+    && ok "the clear target defaults to /dev/tty1 and stays overridable" \
+    || bad "TTY is not \${CZ_SPLASH_TTY:-/dev/tty1} - the test would write to the real console"
+# The escape must go to $TTY and not to a hardcoded path, or the override above is
+# decoration and this test clears the terminal running it.
+grep -q 'printf .* > "\$TTY"' "$CZ" \
+    && ok "clear_console writes to \$TTY, not a hardcoded /dev/tty1" \
+    || bad "clear_console does not write to \$TTY"
 
 echo "=== trap fires on TERM too, not just normal exit ==="
 : > "$CZ_TEST_CALLS"
