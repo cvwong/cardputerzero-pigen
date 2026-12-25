@@ -9,9 +9,6 @@ build*.log
 # Qwen directory
 .qwen/
 
-# Temporary scripts
-preflight.sh
-
 # Build artifacts
 deploy/
 work/
