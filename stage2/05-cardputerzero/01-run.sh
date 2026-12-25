@@ -92,6 +92,14 @@ install -D -m 0644 files/cardputerzero-resize.service "${ROOTFS_DIR}/etc/systemd
 # makes that plausible - see its header for the measurement that decided this.
 install -D -m 0755 files/panel-reinit "${ROOTFS_DIR}/usr/lib/cardputerzero/panel-reinit"
 install -D -m 0644 files/cz-panel-reinit.service "${ROOTFS_DIR}/etc/systemd/system/cz-panel-reinit.service"
+# raspberrypi-sys-mods' rpi-resize runs once on first boot and disables itself,
+# and plain `systemctl disable` ends in a manager reload that suspends the whole
+# job queue - 4676 ms here, the largest first-boot cost left after stage2/02
+# guarded netplan's. The drop-in re-issues it with --no-reload; see the file for
+# why the bare ExecStartPost= reset is required. The unit ships in
+# stage2/01-sys-tweaks' raspberrypi-sys-mods, so it exists by this point.
+install -D -m 0644 files/10-cz-no-reload.conf \
+  "${ROOTFS_DIR}/etc/systemd/system/rpi-resize.service.d/10-cz-no-reload.conf"
 on_chroot << 'CHROOT'
 systemctl enable cardputerzero-resize.service
 systemctl enable cz-panel-reinit.service
