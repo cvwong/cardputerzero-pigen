@@ -16,6 +16,12 @@
 # is patched at build time by 01-run.sh. Another section pins that the NOPASSWD
 # rule upstream's installer can write stays unreachable: this image is CLI-only
 # by target, ships no GUI and no sudoers drop-in, and never runs the installer.
+# One more section pins what the panel's diagnostic really runs - every dji4g
+# call is prefixed with sudo and there is no per-action allowlist - plus the
+# backend facts that decide what its output can prove: the _need_connect gate,
+# disconnect unbinding option as well as cdc_ether, and net_dhcp_acquire's
+# fallback to an address the interface already holds. docs/dji4g-diagnostics.md
+# carries the hardware measurements behind all of it.
 # Run: bash tests/cz-dji4ghub.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -351,6 +357,88 @@ if [ -n "$ml" ] && [ -n "$cl" ] && [ -n "$nx" ] && [ "$cl" -gt "$ml" ] && [ "$cl
 else
     bad "_usb_mode_state's caller moved (menu_loop ${ml:-none}, call ${cl:-none}, next def ${nx:-none})"
 fi
+
+echo "=== the panel escalates every dji4g call, and what its output proves ==="
+# Measured on hardware 2026-12-26; see docs/dji4g-diagnostics.md. Panel key 7 is
+# `sudo dji4g debug connectivity`, not a bare call, so an unprivileged run over
+# SSH is a DIFFERENT path and its output proves less than it looks. Pin the
+# escalation, the gate that stops a disconnected dongle from burning the 240 s
+# budget, and the two fallbacks that make an unprivileged OK ambiguous.
+pbody=$(awk '/^def dji4g_prefix\(/{f=1;next} f&&/^def /{exit} f' "$APP_SRC/dji4ghub.py")
+if [ -n "$pbody" ]; then
+    grep -qF 'def dji4g_prefix(noninteractive: bool = False) -> list[str]:' \
+         "$APP_SRC/dji4ghub.py" \
+        && ok "dji4g_prefix is never told which action runs, so it cannot allowlist one" \
+        || bad "dji4g_prefix's signature changed - re-read whether escalation is still uniform"
+    printf '%s\n' "$pbody" \
+        | grep -qF 'return ["sudo", "-n"] if noninteractive else ["sudo"]' \
+        && ok "an interactive caller always gets a bare sudo prefix" \
+        || bad "the interactive sudo prefix changed - the panel may stop escalating"
+    r=$(printf '%s\n' "$pbody" | grep -n 'if is_root():' | head -1 | cut -d: -f1)
+    s=$(printf '%s\n' "$pbody" | grep -n 'return \["sudo"' | head -1 | cut -d: -f1)
+    if [ -n "$r" ] && [ -n "$s" ] && [ "$r" -lt "$s" ]; then
+        ok "being root is the only escape, checked before the sudo return ($r < $s)"
+    else
+        bad "the is_root escape moved (is_root ${r:-none}, sudo return ${s:-none})"
+    fi
+else
+    bad "dji4g_prefix not found - upstream renamed it; re-read the dispatch"
+fi
+grep -qF 'return run(dji4g_prefix(noninteractive) + ["dji4g"] + args, timeout=timeout)' \
+     "$APP_SRC/dji4ghub.py" \
+    && ok "run_dji4g routes every call through that prefix" \
+    || bad "run_dji4g no longer composes dji4g_prefix - some calls could skip sudo"
+n=$(grep -cE 'PRIVILEGED|NEEDS_SUDO|SUDO_ACTIONS' "$APP_SRC/dji4ghub.py")
+[ "$n" = 0 ] \
+    && ok "no per-action escalation allowlist exists to drift out of date" \
+    || bad "$n allowlist-style identifier(s) appeared: escalation may now be selective"
+# Four sites hardcode "sudo" into what they print before running: the compact
+# menu, the text menu, the CLI's sms send, and the unshipped GUI log. That text
+# is truthful only while the prefix above is unconditional; if escalation ever
+# became selective, all four would lie on screen.
+n=$(grep -cF -- '--- Executing: sudo dji4g ' "$APP_SRC/dji4ghub.py")
+[ "$n" = 4 ] \
+    && ok "all 4 'Executing: sudo dji4g' banners match the unconditional prefix" \
+    || bad "expected 4 sudo banners (2 menus, sms send, GUI), found $n"
+# Backend: a dongle whose AT port is gone exits before the 15 steps start, so it
+# cannot consume the 240 s budget - and a plain `disconnect` removes that port,
+# because it unbinds option as well as cdc_ether. Observed on hardware: all four
+# ttyUSB nodes disappear, so "disconnect, then diagnose" measures nothing.
+grep -qF 'connectivity) _need_connect || exit 0; debug_connectivity ;;' "$BACK_SRC/dji4g" \
+    && ok "debug connectivity is gated on _need_connect and exits before the 15 steps" \
+    || bad "the connectivity gate changed - a missing AT port could reach the slow steps"
+nbody=$(awk '/^_need_connect\(\) \{/{f=1;next} f&&/^\}/{exit} f' "$BACK_SRC/dji4g")
+if printf '%s\n' "$nbody" | grep -qF 'find_at_port' \
+   && printf '%s\n' "$nbody" | grep -qF 'Not connected. Drivers not loaded.'; then
+    ok "_need_connect wants an AT port and says so when there is none"
+else
+    bad "_need_connect no longer checks find_at_port, or lost its message"
+fi
+dbody=$(awk '/^cmd_disconnect\(\) \{/{f=1;next} f&&/^\}/{exit} f' "$BACK_SRC/dji4g")
+if printf '%s\n' "$dbody" | grep -qF 'driver_unbind "option"' \
+   && printf '%s\n' "$dbody" | grep -qF 'driver_unbind "cdc_ether"'; then
+    ok "disconnect unbinds option as well as cdc_ether, taking the AT port with it"
+else
+    bad "cmd_disconnect's unbind list changed - re-check whether the AT port survives"
+fi
+# An unprivileged run still prints "DHCP OK": net_dhcp_acquire's dhclient cannot
+# run without root, and the function then reads whatever address the interface
+# already has. That OK is not evidence DHCP acquisition works; only root proves it.
+hbody=$(awk '/^net_dhcp_acquire\(\) \{/{f=1;next} f&&/^\}/{exit} f' "$BACK_SRC/dji4g")
+if printf '%s\n' "$hbody" | grep -qF 'dhclient' \
+   && printf '%s\n' "$hbody" | grep -qF 'ip -4 addr show "$iface"'; then
+    ok "net_dhcp_acquire falls back to the existing address when dhclient cannot run"
+else
+    bad "net_dhcp_acquire's fallback changed - re-read what its OK line proves"
+fi
+# Nothing in either file deactivates a PDP context, so the tool's only teardown is
+# the driver unbind above. (On hardware the LTE default bearer refuses
+# AT+CGACT=0,<cid> with a bare ERROR anyway - see the doc.)
+n=$(grep -c 'CGACT=0' "$BACK_SRC/dji4g")
+m=$(grep -c 'CGACT=0' "$APP_SRC/dji4ghub.py")
+[ "$n" = 0 ] && [ "$m" = 0 ] \
+    && ok "neither file deactivates a PDP context (only AT+CGACT=1,1 and AT+CGACT?)" \
+    || bad "CGACT=0 appeared (backend $n, front end $m): teardown is no longer unbind-only"
 
 echo "=== the build-time dji4g patch has anchors to match (static) ==="
 # patch_dji4g_source matches these three definitions by regex and returns the
