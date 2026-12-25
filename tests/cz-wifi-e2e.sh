@@ -59,12 +59,18 @@ case "$*" in
       echo "Error: Connection activation failed: (28) The connection attempt timed out." >&2
       exit 4
     fi
+    # nmcli's real success text. Captured and replaced by cz-wifi's own one-liner,
+    # because this wraps badly on the 53-column panel.
+    echo "Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/12)"
     exit 0 ;;
   *) exit 0 ;;
 esac
 EOF
 cat > "$MOCK/ip" <<'EOF'
 #!/bin/bash
+# cz-wifi calls `ip -brief addr show` for signal() and `ip -4 -brief addr show`
+# for the success line after a join; both get the same shape here.
+[ -n "${CZ_TEST_NO_ADDR:-}" ] && exit 0
 echo "wlan0            UP             192.168.1.42/24"
 EOF
 chmod +x "$MOCK/nmcli" "$MOCK/ip"
@@ -136,6 +142,7 @@ out=$(printf '1\nb1\nb2\nb3\n' | CZ_TEST_UP_FAILS=9 CZ_WIFI_KEY_WAIT=0 CZ_WIFI_M
 [ "$rc" != 0 ] && ok "still exits non-zero when every attempt is rejected" \
               || bad "reported success after three rejected passwords"
 has "$out" "giving up after 3 tries" "it says it gave up, and after how many"
+hasnt "$out" "connected to" "a rejected password is never reported as connected"
 eq "it stops at the cap" "3" "$(grep -c '^connection up ' "$CZ_TEST_CALLS")"
 
 echo "=== a failure that is not a rejected key is NOT retried ==="
@@ -169,6 +176,34 @@ eq "three activations: two rejected candidates plus one success" "3" \
   "$(grep -c '^connection up ' "$CZ_TEST_CALLS")"
 has "$out" "wrong password" "one retry message, not two"
 eq "the user is prompted exactly twice" "1" "$(printf '%s\n' "$out" | grep -c '^password')"
+
+echo "=== a successful join says so ==="
+# Capturing nmcli's output in order to classify failures also swallowed its
+# success text, which left the menu's "press any key" as the only feedback
+# (reported on the device 2026-12-25). cz-wifi now prints its own line.
+: > "$CZ_TEST_CALLS"
+out=$(printf '1\nsecretpw\n' | CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+eq "join succeeded" "0" "$rc"
+has "$out" "connected to Cafe:Guest (192.168.1.42/24)" \
+    "the user is told it connected, and gets the address"
+hasnt "$out" "D-Bus active path" \
+    "nmcli's verbose confirmation is replaced, not dumped on a 53-column panel"
+
+echo "=== the success line still comes after a retry ==="
+: > "$CZ_TEST_CALLS"
+out=$(printf '1\nbad\ngood\n' | CZ_TEST_UP_FAILS=1 CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+eq "joined on the second attempt" "0" "$rc"
+has "$out" "wrong password" "the rejection is reported first"
+has "$out" "connected to Cafe:Guest (192.168.1.42/24)" "then the success"
+
+echo "=== no address yet still confirms the connection ==="
+# DHCP has normally finished by the time `nmcli connection up` returns, but the
+# message must not depend on it - and must not print empty parentheses.
+: > "$CZ_TEST_CALLS"
+out=$(printf '1\npw\n' | CZ_TEST_NO_ADDR=1 CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+eq "join succeeded with no address available" "0" "$rc"
+has "$out" "connected to Cafe:Guest" "it still says connected"
+hasnt "$out" "Cafe:Guest ()" "and does not print empty parentheses"
 
 echo "=== Ctrl-D at the password prompt is a clean cancel ==="
 # 100 is the menu's "quit cleanly, do not pause" code, the same one scan already

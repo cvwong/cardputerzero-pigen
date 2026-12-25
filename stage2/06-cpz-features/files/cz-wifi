@@ -42,10 +42,26 @@ wrong_key() {
 # Activate and classify. Returns CZ_WIFI_WRONG_KEY silently, because the caller
 # has a better message for it; any other failure is printed verbatim, since
 # nmcli's own text is the most specific thing we have.
+#
+# Success gets its own one-liner. nmcli's confirmation is "Connection
+# successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/
+# ActiveConnection/N)", which wraps badly on a 53-column panel, and capturing the
+# output to classify failures meant nothing at all was printed on success - the
+# menu's "press any key" was the only feedback. Reported on the device
+# 2026-12-25. The address is included when DHCP has already assigned one, which
+# it normally has: `nmcli connection up` waits for activation to finish.
 activate() {
-    local ssid="$1" out rc
+    local ssid="$1" out rc addr
     out=$(nmcli connection up "$ssid" 2>&1); rc=$?
-    [ "$rc" = 0 ] && return 0
+    if [ "$rc" = 0 ]; then
+        addr=$(ip -4 -brief addr show "$IFACE" 2>/dev/null | awk '{print $3; exit}')
+        if [ -n "$addr" ]; then
+            printf 'connected to %s (%s)\n' "$ssid" "$addr"
+        else
+            printf 'connected to %s\n' "$ssid"
+        fi
+        return 0
+    fi
     wrong_key "$out" && return "$CZ_WIFI_WRONG_KEY"
     [ -n "$out" ] && printf '%s\n' "$out"
     return 1
