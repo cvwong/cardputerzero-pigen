@@ -37,11 +37,29 @@ case "$*" in
       'mix\\\:colon:60:WPA2' \
       'HomeWiFi:55:WPA2' \
       'OpenNet:40:' \
-      ':30:WPA2' ;;
+      ':30:WPA2' \
+      'SaeNet:50:WPA3' ;;
   "-t -f ACTIVE,SSID,SIGNAL,RATE,CHAN device wifi list ifname wlan0")
     printf '%s\n' \
       'no:HomeWiFi:55:135 Mbit/s:1' \
       'yes:Cafe\:Guest:82:270 Mbit/s:6' ;;
+  "connection up "*)
+    # Fail the first N activations. Counted from the call log, which this mock
+    # appends to BEFORE the case runs, so the current call is already included
+    # and N=2 means "this one and the next".
+    ups=$(grep -c '^connection up ' "$CZ_TEST_CALLS" 2>/dev/null)
+    if [ -n "${CZ_TEST_UP_FAILS:-}" ] && [ "$ups" -le "$CZ_TEST_UP_FAILS" ]; then
+      # NM's real text for a rejected passphrase: it re-enters need-auth, finds
+      # no agent, and fails with reason 7. Captured from the device journal
+      # 2026-12-25, with the SSID and BSSID replaced.
+      echo "Error: Connection activation failed: (7) Secrets were required, but not provided." >&2
+      exit 4
+    fi
+    if [ -n "${CZ_TEST_UP_OTHER_FAIL:-}" ] && [ "$ups" -le "$CZ_TEST_UP_OTHER_FAIL" ]; then
+      echo "Error: Connection activation failed: (28) The connection attempt timed out." >&2
+      exit 4
+    fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 EOF
@@ -93,6 +111,78 @@ out=$(printf '5\n' | bash "$CZ" scan wlan0)
 eq "open network join without psk" \
   "connection add type wifi con-name OpenNet ifname wlan0 ssid OpenNet wifi.hidden no" \
   "$(grep 'connection add' "$CZ_TEST_CALLS")"
+
+echo "=== a rejected passphrase is retried, not a dead end ==="
+# The bug this covers: on the device 2026-12-25 a wrong password produced
+# "4-Way Handshake failed ... reason=WRONG_KEY" in wpa_supplicant, NM went to
+# need-auth and then failed with "no secrets: No agents were available", and
+# cz-wifi printed "could not join <ssid>" and stopped. The user had to leave the
+# menu and start again.
+: > "$CZ_TEST_CALLS"
+out=$(printf '1\nbad1\nbad2\ngood\n' | CZ_TEST_UP_FAILS=2 CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+echo "$out"
+eq "joins on the third attempt" "0" "$rc"
+has "$out" "wrong password" "the user is told the password was rejected"
+has "$out" "try 2 of 3" "the retry prompt says which attempt it is on"
+eq "three profiles were created" "3" "$(grep -c '^connection add' "$CZ_TEST_CALLS")"
+eq "three activations were attempted" "3" "$(grep -c '^connection up ' "$CZ_TEST_CALLS")"
+eq "the retried password reached nmcli" "wifi-sec.psk good" \
+  "$(grep '^connection add' "$CZ_TEST_CALLS" | tail -1 | grep -o 'wifi-sec.psk .*')"
+
+echo "=== it gives up at the cap instead of looping forever ==="
+: > "$CZ_TEST_CALLS"
+out=$(printf '1\nb1\nb2\nb3\n' | CZ_TEST_UP_FAILS=9 CZ_WIFI_KEY_WAIT=0 CZ_WIFI_MAX_TRIES=3 \
+      bash "$CZ" scan wlan0); rc=$?
+[ "$rc" != 0 ] && ok "still exits non-zero when every attempt is rejected" \
+              || bad "reported success after three rejected passwords"
+has "$out" "giving up after 3 tries" "it says it gave up, and after how many"
+eq "it stops at the cap" "3" "$(grep -c '^connection up ' "$CZ_TEST_CALLS")"
+
+echo "=== a failure that is not a rejected key is NOT retried ==="
+# Retrying a timeout or an rfkill problem just repeats the same failure three
+# times and hides nmcli's own diagnosis, which is the most specific text there is.
+: > "$CZ_TEST_CALLS"
+out=$(printf '1\npw\n' | CZ_TEST_UP_OTHER_FAIL=1 CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+[ "$rc" != 0 ] && ok "a non-key failure still fails" || bad "a non-key failure was swallowed"
+has "$out" "activation failed" "nmcli's own text reaches the user"
+hasnt "$out" "wrong password" "it is not misreported as a rejected password"
+eq "exactly one activation attempt" "1" "$(grep -c '^connection up ' "$CZ_TEST_CALLS")"
+
+echo "=== WPA3 counts both key-mgmt candidates as one rejection ==="
+# cands is "sae wpa-psk", so a wrong key fails twice per password. That must
+# still classify as ONE wrong password, or the user is blamed for both.
+: > "$CZ_TEST_CALLS"
+out=$(printf '6\nbad\ngood\n' | CZ_TEST_UP_FAILS=2 CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+eq "joins after one retry" "0" "$rc"
+eq "sae is tried first for WPA3" "wifi-sec.key-mgmt sae" \
+  "$(grep '^connection add' "$CZ_TEST_CALLS" | head -1 | grep -o 'wifi-sec.key-mgmt [a-z-]*')"
+# Both candidates must be tried for the REJECTED password - that is what makes it
+# count as one wrong key rather than two. On the retry sae succeeds outright, so
+# wpa-psk is not attempted again; asserting a total count would encode that
+# accident instead of the intent.
+eq "the rejected password tried sae then wpa-psk" "sae wpa-psk" \
+  "$(grep '^connection add' "$CZ_TEST_CALLS" | head -2 \
+     | grep -o 'key-mgmt [a-z-]*' | awk '{printf "%s%s", (NR>1?" ":""), $2}')"
+eq "three profiles: two rejected candidates plus the successful sae" "3" \
+  "$(grep -c '^connection add' "$CZ_TEST_CALLS")"
+eq "three activations: two rejected candidates plus one success" "3" \
+  "$(grep -c '^connection up ' "$CZ_TEST_CALLS")"
+has "$out" "wrong password" "one retry message, not two"
+eq "the user is prompted exactly twice" "1" "$(printf '%s\n' "$out" | grep -c '^password')"
+
+echo "=== Ctrl-D at the password prompt is a clean cancel ==="
+# 100 is the menu's "quit cleanly, do not pause" code, the same one scan already
+# returns for a cancelled network choice and cz-recon for a clean quit.
+: > "$CZ_TEST_CALLS"
+out=$(printf '1\n' | CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+eq "EOF at the prompt returns 100" "100" "$rc"
+eq "no profile was created" "0" "$(grep -c '^connection add' "$CZ_TEST_CALLS")"
+
+echo "=== an open network still does not prompt at all ==="
+: > "$CZ_TEST_CALLS"
+out=$(printf '5\n' | CZ_WIFI_KEY_WAIT=0 bash "$CZ" scan wlan0); rc=$?
+eq "open network joins with no password prompt" "0" "$rc"
+hasnt "$out" "password" "no prompt for a network that has no key"
 
 echo
 if [ "$fail" = 0 ]; then echo "ALL TESTS PASSED"; else echo "SOME TESTS FAILED"; fi

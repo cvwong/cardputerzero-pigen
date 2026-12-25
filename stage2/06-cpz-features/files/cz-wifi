@@ -12,6 +12,45 @@ CZ_SIGNAL="${CZ_SIGNAL:-/usr/local/lib/cz-signal.sh}"
 
 IFACE=$(nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: '$2=="wifi"{print $1; exit}')
 
+# A rejected passphrase is the only join failure worth asking again for: rfkill,
+# out-of-range and DHCP problems all fail identically with the same password, so
+# re-prompting for those just repeats the error. NM reports a rejected key as
+# activation reason 7 (NO_SECRETS) - it goes back to need-auth to ask for a new
+# key and, with no agent registered by `nmcli connection up`, the activation
+# fails there. On the device that reads as:
+#   wpa_supplicant: WPA: 4-Way Handshake failed - pre-shared key may be incorrect
+#   wpa_supplicant: CTRL-EVENT-SSID-TEMP-DISABLED ... duration=10 reason=WRONG_KEY
+#   NetworkManager: <warn> no secrets: No agents were available for this request.
+# so the user got a dead-end error with no second chance.
+CZ_WIFI_WRONG_KEY=10
+CZ_WIFI_MAX_TRIES=${CZ_WIFI_MAX_TRIES:-3}
+# wpa_supplicant temp-disables the SSID for 10 s after a WRONG_KEY, and doubles
+# that on each further failure. The retry waits this long *from the failure*, but
+# prompts first - typing a password usually covers it, so the sleep is normally
+# zero. Overridable so tests do not wait.
+CZ_WIFI_KEY_WAIT=${CZ_WIFI_KEY_WAIT:-11}
+
+# True when nmcli's output is the rejected-passphrase signature rather than some
+# other activation failure.
+wrong_key() {
+    case "$1" in
+        *"Secrets were required"*|*"no secrets"*|*"(7)"*) return 0 ;;
+    esac
+    return 1
+}
+
+# Activate and classify. Returns CZ_WIFI_WRONG_KEY silently, because the caller
+# has a better message for it; any other failure is printed verbatim, since
+# nmcli's own text is the most specific thing we have.
+activate() {
+    local ssid="$1" out rc
+    out=$(nmcli connection up "$ssid" 2>&1); rc=$?
+    [ "$rc" = 0 ] && return 0
+    wrong_key "$out" && return "$CZ_WIFI_WRONG_KEY"
+    [ -n "$out" ] && printf '%s\n' "$out"
+    return 1
+}
+
 need() { [ -n "$IFACE" ] || { echo "no wifi device found"; exit 1; }; }
 
 # nmcli -t escapes ':' as '\:' and '\' as '\\'. Split a terse line into
@@ -96,7 +135,7 @@ pick_iface() {
 }
 
 join() {
-    local ssid="$1" pw="$2" sec="$3" hid="${4:-no}" km
+    local ssid="$1" pw="$2" sec="$3" hid="${4:-no}" km rc secrets=0
     if echo "$sec" | grep -qi '802.1X\|EAP'; then
         echo "enterprise network - configure manually with nmcli"
         return 1
@@ -105,8 +144,14 @@ join() {
         nmcli connection delete "$ssid" >/dev/null 2>&1
         nmcli connection add type wifi con-name "$ssid" ifname "$IFACE" \
             ssid "$ssid" wifi.hidden "$hid" >/dev/null || return 1
-        nmcli connection up "$ssid"
-        return
+        activate "$ssid"; rc=$?
+        # An open network has no passphrase to re-ask for, so a "secrets"
+        # failure here is just a failure.
+        if [ "$rc" = "$CZ_WIFI_WRONG_KEY" ]; then
+            echo "could not join $ssid"
+            return 1
+        fi
+        return "$rc"
     fi
     local cands="wpa-psk"
     echo "$sec" | grep -qi 'SAE\|WPA3' && cands="sae wpa-psk"
@@ -115,11 +160,55 @@ join() {
         nmcli connection add type wifi con-name "$ssid" ifname "$IFACE" \
             ssid "$ssid" wifi.hidden "$hid" \
             wifi-sec.key-mgmt "$km" wifi-sec.psk "$pw" >/dev/null || continue
-        nmcli connection up "$ssid" && return 0
+        activate "$ssid"; rc=$?
+        [ "$rc" = 0 ] && return 0
+        # A failure that is not a rejected key will not be fixed by the next
+        # key-mgmt candidate either, so stop with it instead of burning both.
+        [ "$rc" != "$CZ_WIFI_WRONG_KEY" ] && return "$rc"
+        secrets=1
     done
+    # Every candidate was rejected as a bad key, so the password is what is wrong.
+    [ "$secrets" = 1 ] && return "$CZ_WIFI_WRONG_KEY"
     echo "could not join $ssid"
     return 1
 }
+
+# Prompt for the password and re-prompt when the AP rejects it. EOF (Ctrl-D) at
+# the prompt is a clean cancel and returns 100, the code the menus treat as "no
+# pause needed" - the same convention cz-wifi's scan already uses for a cancelled
+# network choice.
+prompt_and_join() {
+    local ssid="$1" sec="$2" hid="$3" label="${4:-password}"
+    local pw rc tries=0 failed_at=0 now wait
+    while :; do
+        if [ "$tries" -gt 0 ]; then
+            printf '%s (try %d of %d): ' "$label" "$((tries + 1))" "$CZ_WIFI_MAX_TRIES"
+        else
+            printf '%s: ' "$label"
+        fi
+        read -r pw || return 100
+        if [ "$failed_at" != 0 ]; then
+            now=$(date +%s)
+            wait=$(( CZ_WIFI_KEY_WAIT - (now - failed_at) ))
+            if [ "$wait" -gt 0 ]; then
+                echo "waiting ${wait}s for the AP to allow another try..."
+                sleep "$wait"
+            fi
+            failed_at=0
+        fi
+        join "$ssid" "$pw" "$sec" "$hid"; rc=$?
+        [ "$rc" = 0 ] && return 0
+        [ "$rc" != "$CZ_WIFI_WRONG_KEY" ] && return "$rc"
+        tries=$((tries + 1))
+        if [ "$tries" -ge "$CZ_WIFI_MAX_TRIES" ]; then
+            echo "wrong password - giving up after $tries tries"
+            return 1
+        fi
+        echo "wrong password"
+        failed_at=$(date +%s)
+    done
+}
+
 
 radio() {
     if [ "$(nmcli radio wifi 2>/dev/null)" = enabled ]; then
@@ -169,9 +258,10 @@ scan() {
     [[ "$n" =~ ^[1-9]$ ]] && [ "$n" -le "${#ssids[@]}" ] || return 100
     local s="${ssids[$((n-1))]}" sec="${secs[$((n-1))]}"
     if [ -n "$sec" ] && [ "$sec" != "--" ]; then
-        printf 'password: '; read -r pw
-        join "$s" "$pw" "$sec" no
+        prompt_and_join "$s" "$sec" no
     else
+        # Open network: there is no passphrase to re-ask for, so no prompt at
+        # all - unchanged from before the retry loop existed.
         join "$s" "" "$sec" no
     fi
 }
@@ -190,8 +280,7 @@ hidden() {
     fi
     printf 'SSID: '; read -r ssid
     [ -n "$ssid" ] || { echo cancelled; return 0; }
-    printf 'password (blank=open): '; read -r pw
-    join "$ssid" "$pw" "WPA2 WPA3" yes
+    prompt_and_join "$ssid" "WPA2 WPA3" yes "password (blank=open)"
 }
 
 signal() {
