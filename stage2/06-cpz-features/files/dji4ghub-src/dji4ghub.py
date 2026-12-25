@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.10.3"
+__version__ = "2.11.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -564,8 +564,8 @@ def _parse_cpms(response: str) -> list[str]:
     return []
 
 
-def sms_at_read(command: str, timeout: float = 10.0) -> tuple[bool, str, str]:
-    """Read received SMS directly on the AT port (text mode).
+def sms_at_command(command: str, timeout: float = 10.0) -> tuple[bool, str, str]:
+    """Run an SMS AT command directly on the AT port (text mode).
 
     Received messages live in the CPMS <mem3> storage (often ME), while the
     default read storage (<mem1>) may be a full/unreadable SIM store.  Switch
@@ -592,7 +592,7 @@ def sms_at_read(command: str, timeout: float = 10.0) -> tuple[bool, str, str]:
         response = _collect_at_quiet(fd, timeout=timeout, quiet=0.8)
         terminal = _sms_terminal(response)
         if terminal == "error":
-            return False, response, "Modem returned an error while reading SMS"
+            return False, response, "Modem returned an error while handling SMS"
         if terminal != "ok":
             return False, response, "No complete response from the modem"
         return True, response, ""
@@ -610,14 +610,14 @@ def sms_at_read(command: str, timeout: float = 10.0) -> tuple[bool, str, str]:
 
 def fetch_sms_list(unread: bool = False) -> tuple[bool, list[SmsMessage], str]:
     command = 'AT+CMGL="REC UNREAD"' if unread else 'AT+CMGL="ALL"'
-    ok, response, err = sms_at_read(command, timeout=15.0)
+    ok, response, err = sms_at_command(command, timeout=15.0)
     if not ok:
         return False, [], err
     return True, parse_cmgl(response), ""
 
 
 def fetch_sms_message(index: int) -> tuple[bool, SmsMessage | None, str]:
-    ok, response, err = sms_at_read(f"AT+CMGR={index}", timeout=15.0)
+    ok, response, err = sms_at_command(f"AT+CMGR={index}", timeout=15.0)
     if not ok:
         return False, None, err
     message = parse_cmgr(response, index)
@@ -626,13 +626,42 @@ def fetch_sms_message(index: int) -> tuple[bool, SmsMessage | None, str]:
     return True, message, ""
 
 
+def sms_delete(index: int) -> tuple[bool, str]:
+    """Delete one message from the receive store (same store CMGL reads)."""
+    ok, _response, err = sms_at_command(f"AT+CMGD={index}", timeout=15.0)
+    if not ok:
+        return False, err
+    return True, ""
+
+
 def sms_preview(message: SmsMessage, limit: int = 48) -> str:
     body = " ".join(message.body.split())
     return body if len(body) <= limit else body[:limit - 3] + "..."
 
 
+SMS_INBOX_PAGE_SIZE = 8
+
+
+def sms_page_slice(messages: list[SmsMessage], page: int,
+                   page_size: int = SMS_INBOX_PAGE_SIZE
+                   ) -> tuple[list[SmsMessage], int, int]:
+    """Return (messages on page, clamped page, page count)."""
+    pages = max(1, (len(messages) + page_size - 1) // page_size)
+    page = max(0, min(page, pages - 1))
+    start = page * page_size
+    return messages[start:start + page_size], page, pages
+
+
+def sms_inbox_line(message: SmsMessage, width: int = 52) -> str:
+    """One line per message, sized for the 53-column Cardputer console."""
+    timestamp = message.timestamp[:14].replace(",", " ")
+    prefix = f" {message.index:>2} {message.sender} {timestamp} "
+    remaining = max(4, width - len(prefix))
+    return (prefix + sms_preview(message, remaining))[:width]
+
+
 def sms_inbox_prompt() -> int:
-    """Interactive inbox used by the text and compact menus."""
+    """Interactive, paged inbox used by the text and compact menus."""
     ok, messages, err = fetch_sms_list()
     if not ok:
         print("ERROR: " + err)
@@ -640,22 +669,88 @@ def sms_inbox_prompt() -> int:
     if not messages:
         print("No SMS messages.")
         return 0
-    print(f"SMS inbox: {len(messages)} message(s)")
-    for message in messages:
-        print(f" [{message.index}] {message.status} {message.sender} "
-              f"{message.timestamp} - {sms_preview(message)}")
+    page = 0
+    redraw = True
     while True:
+        page_messages, page, pages = sms_page_slice(messages, page)
+        if redraw:
+            if sys.stdout.isatty():
+                print("\033[2J\033[H", end="")
+            print(f"SMS inbox: {len(messages)} message(s)  [page {page + 1}/{pages}]")
+            for message in page_messages:
+                print(sms_inbox_line(message))
+            if pages > 1:
+                print(" n) next page   p) previous page")
+            redraw = False
         try:
-            choice = input("Read message # (Enter to return): ").strip()
+            choice = input("Read #, n/p page, d delete, Enter=back: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
         if not choice:
             return 0
+        low = choice.lower()
+        if low in ("n", "next"):
+            if page + 1 < pages:
+                page += 1
+                redraw = True
+            else:
+                print("Already on the last page.")
+            continue
+        if low in ("p", "prev", "previous"):
+            if page > 0:
+                page -= 1
+                redraw = True
+            else:
+                print("Already on the first page.")
+            continue
+        if low in ("d", "delete"):
+            try:
+                target = input("Message # to delete (Enter to cancel): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 0
+            if not target:
+                continue
+            try:
+                delete_index = int(target)
+            except ValueError:
+                print("Invalid message number.")
+                continue
+            target_message = next(
+                (m for m in messages if m.index == delete_index), None)
+            if target_message is None:
+                print("No such message.")
+                continue
+            print(f"Delete message #{delete_index} from {target_message.sender}?")
+            print(" " + sms_preview(target_message, 60))
+            try:
+                answer = input("Type 'yes' to delete: ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 0
+            if answer not in ("y", "yes"):
+                print("Not deleted.")
+                continue
+            ok, err = sms_delete(delete_index)
+            if not ok:
+                print("ERROR: " + err)
+                continue
+            print(f"Deleted message #{delete_index}.")
+            wait_key("press any key to return to the inbox")
+            ok, messages, err = fetch_sms_list()
+            if not ok:
+                print("ERROR: " + err)
+                return 1
+            if not messages:
+                print("No SMS messages.")
+                return 0
+            redraw = True
+            continue
         try:
             index = int(choice)
         except ValueError:
-            print("Invalid message number.")
+            print("Invalid option.")
             continue
         ok, message, err = fetch_sms_message(index)
         if not ok or message is None:
@@ -667,6 +762,8 @@ def sms_inbox_prompt() -> int:
         print("Message:")
         print(message.body)
         print()
+        wait_key("press any key to return to the inbox")
+        redraw = True
 
 
 def sms_send_prompt() -> int:
@@ -684,6 +781,38 @@ def sms_send_prompt() -> int:
     return 0 if result.ok else 1
 
 
+def sms_delete_cli(index: int, yes: bool = False) -> int:
+    """Delete one SMS from the CLI; require confirmation unless --yes."""
+    if not yes:
+        if not sys.stdin.isatty():
+            error("Refusing to delete without confirmation; pass --yes.")
+            return 2
+        ok, message, err = fetch_sms_message(index)
+        if not ok or message is None:
+            error(err)
+            return 1
+        print(f"Message #{index}")
+        print(f"Status: {message.status}")
+        print(f"From: {message.sender}")
+        print(f"Date: {message.timestamp}")
+        print("Message:")
+        print(message.body)
+        try:
+            answer = input(f"Delete message #{index}? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if answer not in ("y", "yes"):
+            print("Not deleted.")
+            return 0
+    ok, err = sms_delete(index)
+    if not ok:
+        error(err)
+        return 1
+    print(f"Deleted message #{index}.")
+    return 0
+
+
 def sms_command(args) -> int:
     if args.action == "list":
         ok, messages, err = fetch_sms_list(unread=args.unread)
@@ -699,6 +828,11 @@ def sms_command(args) -> int:
             if message.body:
                 print("    " + sms_preview(message, 64))
         return 0
+    if args.action == "delete":
+        if args.index is None:
+            error("usage: dji4ghub sms delete INDEX")
+            return 2
+        return sms_delete_cli(args.index, yes=args.yes)
     if args.index is None:
         error("usage: dji4ghub sms read INDEX")
         return 2
@@ -2736,8 +2870,16 @@ def run_gui(apn: str | None = None) -> int:
                                         command=listbox.yview)
             list_scroll.grid(row=0, column=1, sticky="ns")
             listbox.configure(yscrollcommand=list_scroll.set)
-            body = tk.Text(dialog, height=6, wrap=tk.WORD)
-            body.grid(row=1, column=0, sticky="nsew", padx=10, pady=4)
+            body_frame = ttk.Frame(dialog)
+            body_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=4)
+            body_frame.columnconfigure(0, weight=1)
+            body_frame.rowconfigure(0, weight=1)
+            body = tk.Text(body_frame, height=6, wrap=tk.WORD)
+            body.grid(row=0, column=0, sticky="nsew")
+            body_scroll = ttk.Scrollbar(body_frame, orient="vertical",
+                                        command=body.yview)
+            body_scroll.grid(row=0, column=1, sticky="ns")
+            body.configure(yscrollcommand=body_scroll.set)
             status = tk.Label(dialog, text="Loading...", anchor="w")
             status.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
             messages: list[SmsMessage] = []
@@ -2781,6 +2923,31 @@ def run_gui(apn: str | None = None) -> int:
 
                 self._run_in_thread(worker)
 
+            def delete_selected():
+                selection = listbox.curselection()
+                if not selection:
+                    messagebox.showinfo(
+                        "Delete SMS", "Select a message first.", parent=dialog)
+                    return
+                message = messages[selection[0]]
+                if not messagebox.askyesno(
+                        "Delete SMS",
+                        f"Delete message #{message.index} from {message.sender}?",
+                        parent=dialog):
+                    return
+                status.config(text=f"Deleting message #{message.index}...")
+
+                def worker():
+                    ok, err = sms_delete(message.index)
+                    if not ok:
+                        self.root.after(
+                            0, lambda: status.config(text="ERROR: " + err))
+                        return
+                    ok2, fetched, err2 = fetch_sms_list()
+                    self.root.after(0, populate, ok2, fetched, err2)
+
+                self._run_in_thread(worker)
+
             def close():
                 dialog.destroy()
 
@@ -2789,8 +2956,10 @@ def run_gui(apn: str | None = None) -> int:
             buttons.grid(row=3, column=0, pady=(2, 8))
             ttk.Button(buttons, text="Refresh", command=refresh,
                        width=10).grid(row=0, column=0, padx=4)
-            ttk.Button(buttons, text="Close", command=close,
+            ttk.Button(buttons, text="Delete", command=delete_selected,
                        width=10).grid(row=0, column=1, padx=4)
+            ttk.Button(buttons, text="Close", command=close,
+                       width=10).grid(row=0, column=2, padx=4)
             refresh()
 
         # -- ECM setup ------------------------------------------------- #
@@ -2929,12 +3098,14 @@ def build_parser() -> argparse.ArgumentParser:
     hotspot.add_argument("--force", action="store_true",
                          help="use an interface that is currently connected (drops that connection)")
 
-    sms_cmd = sub.add_parser("sms", help="list or read received SMS")
-    sms_cmd.add_argument("action", choices=("list", "read"))
+    sms_cmd = sub.add_parser("sms", help="list, read or delete received SMS")
+    sms_cmd.add_argument("action", choices=("list", "read", "delete"))
     sms_cmd.add_argument("index", nargs="?", type=int,
-                         help="message index for 'read'")
+                         help="message index for 'read' or 'delete'")
     sms_cmd.add_argument("--unread", action="store_true",
                          help="only list unread messages")
+    sms_cmd.add_argument("--yes", "-y", action="store_true",
+                         help="delete without asking for confirmation")
 
     ecm_cmd = sub.add_parser("ecm", help="switch the dongle into ECM mode (first-time setup)")
     ecm_cmd.add_argument("--usbid", action="store_true",

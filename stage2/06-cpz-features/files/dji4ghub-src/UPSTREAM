@@ -2,19 +2,19 @@ dj4ghub — vendored source provenance
 ====================================
 
 Upstream  https://github.com/cvwong/dj4ghub
-Commit    591f77363277075feb106f1ae5ea74b7d39edefb
-Date      2026-12-24T14:56:19+08:00
-Version   2.10.3
+Commit    9e225ab4f83fb110c0773884e70232d31464eefb
+Date      2026-12-25T20:06:29+08:00
+Version   2.11.0
 License   MIT, (c) 2026 cvwong — see LICENSE
 
 Files taken from that commit (sha256 of the files AS SHIPPED HERE):
 
-  dji4ghub.py  ee30556296a2623ec4bfc64ea7ff158d9891f81bd4bf8a2da839646e631c68a7  verbatim
+  dji4ghub.py  71497da2654f09f4e42d858788820835f208f774a29fa43b2e8f606306ea80c8  verbatim
   LICENSE      0dabdcd5266e4f19ff47489154ee93cbc07e2efc6db06cd8520cbb53d44e4d3f  verbatim
 
 Both files are upstream verbatim — nothing in this directory is locally modified,
 so a future bump is a plain copy plus a new pin. Verified at vendor time with
-`git show 591f773:dji4ghub.py | diff -q - dji4ghub.py` (identical) and
+`git show 9e225ab:dji4ghub.py | diff -q - dji4ghub.py` (identical) and
 `grep -c 'LOCAL PATCH'` (zero).
 
 History of the pin
@@ -27,12 +27,27 @@ History of the pin
           b89ec9b870f10336753597fcf9439abbd524d444ab216414de4a5b4351cb5478).
   2.10.1  2136f82677d9df3f0df1b8beaa6342e25027efff  upstream lowered the default
           dji4g ceiling to 20 s. Not vendored on its own.
-  2.10.2  ce58809016fa4b4860cd2c42a78d8a32935eb183  verbatim. The local patch was
-          fixed upstream and retired. Blob 68214bf2b4f16635529fc9e892201233b7ab
-          8c88b03e90f5717ea74421752791.
-  2.10.3  591f77363277075feb106f1ae5ea74b7d39edefb  verbatim, current. Adds the
-          second half of what the local patch used to do: a one-line hint under
-          the "--- Executing ---" banner for the two long actions.
+  2.10.2  ce58809016fa4b4860cd2c42a78d8a32935eb183  upstream fixed the timeout
+          half; the hint half was still carried locally in 3d4f9ea (patched
+          blob d73ccc2d8290dba12b4299fe6425803770c08eeb608142fa4ab66ffc5a39061b).
+  2.10.3  591f77363277075feb106f1ae5ea74b7d39edefb  verbatim. Adds the second
+          half of what the local patch used to do: a one-line hint under the
+          "--- Executing ---" banner for the two long actions.
+  2.11.0  9e225ab4f83fb110c0773884e70232d31464eefb  verbatim, current. Adds SMS
+          delete, a paged 8-per-page text/compact inbox, and a GUI Delete
+          button plus message-body scrollbar.
+
+What 2.11.0 adds
+----------------
+SMS delete: `dji4ghub sms delete INDEX [--yes]` plus the inbox's `d` action and
+a GUI Delete button. The text/compact inbox now pages 8 messages at a time with
+`n`/`p`, and the GUI message body has its own scrollbar. Deletion uses AT+CMGD
+on the same receive storage (CPMS <mem3>) as reading and adds no dji4g
+subcommand, so the dji4g pin and build-time patch anchors do not move.
+
+The 21 compatibility anchors listed under 2.10.3 below are unchanged; the
+2.11.0 diff is confined to the SMS/console/GUI code, README and tests. The
+image is still CLI-only.
 
 Why the local patch existed, and why it is gone
 -----------------------------------------------
@@ -97,7 +112,9 @@ header 4 + ceil(items/2) + footer 3. `CARD_INNER` is still 51, so 53 columns
 including borders. The scrolling dialogs (SMS inbox, send SMS, hotspot settings)
 are not fixed-height cards and have never been rendered on the panel. The hints
 are printed on the command-output screens, not as card rows, so these card sizes
-are unchanged by 2.10.3.
+are unchanged by 2.10.3. The 2.11.0 paged inbox is plain console output, not a
+fixed card: its lines are capped at 52 columns and a page holds 8 messages,
+leaving room for the header, page hint and prompt in 14 rows.
 
 The image remains CLI-only: 00-packages installs no python3-tk and 01-run.sh
 installs no dji4g-gui wrapper, so the launcher runs `dji4ghub compact` and the
