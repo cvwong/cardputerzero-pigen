@@ -119,7 +119,8 @@ m_network() {
     menu NETWORK main \
       "WiFi"      '!m_net' \
       "Eth Tool"  '!m_eth' \
-      "Net Recon" 'cz-recon'
+      "Net Recon" 'cz-recon' \
+      "SSH"       'cz-ssh'
 }
 
 # Wired diagnostics, a text-mode subset of LAN Devil (MIT). Seven entries: each
@@ -151,6 +152,7 @@ m_system() {
       "Audio"         '!m_audio' \
       "Display"       '!m_display' \
       "Hostname"        'cz-hostname' \
+      "Calculator"      'cz-calc' \
       "Power"         '!m_power'
 }
 

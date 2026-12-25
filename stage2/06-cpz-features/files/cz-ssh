@@ -1,0 +1,36 @@
+#!/bin/bash
+# cz-ssh — SSH client for the panel console (Network -> SSH).
+#
+# Prompts for a target and runs ssh as a blocking child of the menu, so the
+# host-key and password prompts work normally. A clean logout maps to exit 100
+# (the menus' "no press-any-key needed" signal, same as cz-recon); every other
+# status passes through so a connection failure holds its message on screen.
+# Deliberately not exec: the exit status has to be translated.
+set -u
+
+# Overridable so tests can put a stub ssh in front of it, the same reason
+# cz-eth's PATH and cz-recon's LIB/PY knobs exist.
+SSH=${CZ_SSH_BIN:-ssh}
+
+command -v "$SSH" >/dev/null 2>&1 || { echo "cz-ssh: ssh is not installed"; exit 1; }
+
+printf 'user@host [:port] (blank=back): '
+read -r target || exit 100
+[ -n "$target" ] || exit 100
+
+# Split a trailing :port only when there is exactly one colon and the suffix
+# is numeric, so a bare IPv6 literal (fe80::1) passes through untouched.
+args=()
+case "$target" in
+  *:*)
+    if [[ "$target" != *:*:* && "${target##*:}" =~ ^[0-9]+$ ]]; then
+      args=(-p "${target##*:}")
+      target=${target%:*}
+    fi
+    ;;
+esac
+
+"$SSH" "${args[@]}" "$target"
+rc=$?
+[ "$rc" -eq 0 ] && exit 100
+exit "$rc"

@@ -172,5 +172,18 @@ grep -qE '^      d\|D\) need dji4ghub && dji4ghub compact' "$SRC" \
 grep -q 'DJI4GHUB_LAUNCHER' "$SRC" \
     || { dj=1; echo "  !! launcher lacks the DJI4GHUB_LAUNCHER marker"; }
 echo "DJI 4G key advertised in the hint and dispatched: $([ $dj = 0 ] && echo OK || echo FAIL)"
+# SSH and Calculator live in submenus (Network / System), so the main screen
+# is untouched. Pin both entries and their dispatch in BOTH menus: the plain
+# fallback must stay in step with the themed default.
+sc=0
+case "$net_s" in *"SSH"*) ;; *) sc=1; echo "  !! NETWORK submenu lost the SSH entry";; esac
+case "$sys_s" in *"Calculator"*) ;; *) sc=1; echo "  !! SYSTEM submenu lost the Calculator entry";; esac
+for m in "$SRC" "$HERE/../stage2/06-cpz-features/files/cz-menu"; do
+    grep -q "\"SSH\"[[:space:]]*'cz-ssh'" "$m" \
+        || { sc=1; echo "  !! $(basename "$m"): SSH entry does not dispatch cz-ssh"; }
+    grep -q "\"Calculator\"[[:space:]]*'cz-calc'" "$m" \
+        || { sc=1; echo "  !! $(basename "$m"): Calculator entry does not dispatch cz-calc"; }
+done
+echo "SSH/Calculator entries present and dispatched in both menus: $([ $sc = 0 ] && echo OK || echo FAIL)"
 echo
-if [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$s" = 0 ] && [ "$d" = 0 ] && [ "$c" = 0 ] && [ "$n" = 0 ] && [ "$e" = 0 ] && [ "$beh" = 0 ] && [ "$st" = 0 ] && [ "$bind" = 0 ] && [ "$sig" = 0 ] && [ "$pair" = 0 ] && [ "$dj" = 0 ]; then echo "LAYOUT OK"; else echo "LAYOUT PROBLEM"; exit 1; fi
+if [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$s" = 0 ] && [ "$d" = 0 ] && [ "$c" = 0 ] && [ "$n" = 0 ] && [ "$e" = 0 ] && [ "$beh" = 0 ] && [ "$st" = 0 ] && [ "$bind" = 0 ] && [ "$sig" = 0 ] && [ "$pair" = 0 ] && [ "$dj" = 0 ] && [ "$sc" = 0 ]; then echo "LAYOUT OK"; else echo "LAYOUT PROBLEM"; exit 1; fi

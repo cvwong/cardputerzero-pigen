@@ -155,6 +155,11 @@ install -D -m 0644 files/newsboat-urls    "${ROOTFS_DIR}/usr/share/cz/newsboat-u
 install -D -m 0644 files/newsboat-config  "${ROOTFS_DIR}/usr/share/cz/newsboat-config"
 install -D -m 0755 files/cz-wifi "${ROOTFS_DIR}/usr/local/bin/cz-wifi"
 install -D -m 0755 files/cz-eth  "${ROOTFS_DIR}/usr/local/bin/cz-eth"
+# SSH client (Network -> SSH) and expression calculator (System -> Calculator).
+# No new packages: openssh-client comes with the ssh server package, and
+# cz-calc is pure-stdlib python3.
+install -D -m 0755 files/cz-ssh  "${ROOTFS_DIR}/usr/local/bin/cz-ssh"
+install -D -m 0755 files/cz-calc "${ROOTFS_DIR}/usr/local/bin/cz-calc"
 # CV-Recon's vendored modules. 0644, not 0755: they are imported by cz-recon,
 # never executed, and tui.py's own __main__ guard is not the entry point we use.
 # UPSTREAM and LICENSE travel with the source so the provenance and the MIT

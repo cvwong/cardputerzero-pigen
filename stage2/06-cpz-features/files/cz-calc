@@ -1,0 +1,110 @@
+#!/usr/bin/python3
+"""cz-calc — expression calculator for the panel console (System -> Calculator).
+
+Type an expression, press Enter, get the result; `ans` holds the last result.
+q / quit / exit (or Ctrl-D) leaves with status 100, the menus' "clean quit, no
+press-any-key" signal. An unexpected crash keeps its traceback and a non-100
+status so the menu's pause holds it on screen.
+
+Evaluation is an explicit AST walk, not eval(): only number literals, the
+arithmetic operators, parentheses and the name `ans` are accepted, so nothing
+typed here can call into Python.
+"""
+import ast
+import math
+import sys
+
+BANNER = "CALCULATOR  + - * / // % ** ( )  ans = last result"
+HINT = "type an expression, q to quit"
+
+# 9**99999 would otherwise spend minutes and megabytes producing a number no
+# 53-column console can show; a normal calculator never needs exponents this
+# big, so refuse them outright.
+MAX_EXPONENT = 10000
+
+
+def calc(node, ans):
+    if isinstance(node, ast.Expression):
+        return calc(node.body, ans)
+    if isinstance(node, ast.Constant):
+        # type(), not isinstance(): bool is a subclass of int, and True is not
+        # a number a calculator should accept.
+        if type(node.value) in (int, float):
+            return node.value
+        raise ValueError("only numbers are allowed")
+    if isinstance(node, ast.Name):
+        if node.id == "ans":
+            return ans
+        raise ValueError("unknown name: %s (only ans is defined)" % node.id)
+    if isinstance(node, ast.UnaryOp):
+        v = calc(node.operand, ans)
+        if isinstance(node.op, ast.UAdd):
+            return +v
+        if isinstance(node.op, ast.USub):
+            return -v
+        raise ValueError("unsupported unary operator")
+    if isinstance(node, ast.BinOp):
+        a = calc(node.left, ans)
+        b = calc(node.right, ans)
+        op = node.op
+        if isinstance(op, ast.Add):
+            return a + b
+        if isinstance(op, ast.Sub):
+            return a - b
+        if isinstance(op, ast.Mult):
+            return a * b
+        if isinstance(op, ast.Div):
+            return a / b
+        if isinstance(op, ast.FloorDiv):
+            return a // b
+        if isinstance(op, ast.Mod):
+            return a % b
+        if isinstance(op, ast.Pow):
+            if abs(b) > MAX_EXPONENT:
+                raise ValueError("exponent too large")
+            return a ** b
+        raise ValueError("unsupported operator")
+    raise ValueError("unsupported expression")
+
+
+def fmt(v):
+    if isinstance(v, int):
+        if abs(v) < 10 ** 16:
+            return str(v)
+        v = float(v)
+    if not math.isfinite(v):
+        raise ValueError("result out of range")
+    if v.is_integer() and abs(v) < 1e16:
+        return str(int(v))
+    return format(v, ".12g")
+
+
+def main():
+    print(BANNER)
+    print(HINT)
+    ans = 0
+    while True:
+        try:
+            line = input("> ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 100
+        line = line.strip()
+        if not line:
+            continue
+        if line.lower() in ("q", "quit", "exit"):
+            return 100
+        try:
+            ans = calc(ast.parse(line, mode="eval"), ans)
+            print(fmt(ans))
+        except SyntaxError:
+            print("error: invalid syntax")
+        except KeyboardInterrupt:
+            print()
+            return 100
+        except Exception as e:
+            print("error: %s" % e)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
