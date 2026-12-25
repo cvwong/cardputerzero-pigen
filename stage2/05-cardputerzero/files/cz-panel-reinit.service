@@ -6,11 +6,28 @@ Description=Re-send the CardputerZero panel init sequence after a long power-off
 # nothing the user was reading. It runs before getty@tty1 so the login banner is
 # drawn after the panel is known good, rather than being blinked away.
 #
+# Before cz-firstboot for the same reason: on a first boot getty never draws the
+# prompt, cz-firstboot does, and that unit is only ordered Before=getty@tty1
+# itself - which made the two of them siblings here, so systemd ran the blink
+# concurrently with the Username/Password prompt. Observed on the device
+# 2026-12-24: cz-splash unblanked at 16:26:08.60 and this unit logged "cycled"
+# at 16:26:09.71, across the prompt. The framebuffer contents survive blanking,
+# so nothing was lost, but the panel went dark for the cycle's 0.4s settle while
+# the user was being asked to type. A fresh flash always reaches the cycle
+# (off_seconds() cannot read a previous boot and the script is biased toward
+# acting), so this was every first boot, not a race that occasionally won.
+#
+# Costs nothing once the account exists: cz-firstboot is gated by
+# ConditionPathExists=!/var/lib/cz/firstboot-done, so on a normal boot the edge
+# orders nothing. The trade is that the first-boot prompt now also waits for
+# systemd-timesyncd, which this unit is already After=; that measured ~1s after
+# cz-splash on the device, and TimeoutStartSec below bounds the worst case.
+#
 # Deliberately NOT in sysinit.target: on a cold boot the panel is not ready that
 # early, which is exactly why the init sequence sent at probe time does not take
 # and this unit has to exist. See the script header for the measured evidence.
 After=lcd-console.service cz-splash.service systemd-timesyncd.service
-Before=getty@tty1.service
+Before=getty@tty1.service cz-firstboot.service
 ConditionPathExists=/sys/class/graphics
 
 [Service]

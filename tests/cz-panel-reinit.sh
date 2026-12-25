@@ -25,6 +25,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$HERE/.."
 SCRIPT="$ROOT/stage2/05-cardputerzero/files/panel-reinit"
 UNIT="$ROOT/stage2/05-cardputerzero/files/cz-panel-reinit.service"
+FIRSTBOOT="$ROOT/stage2/06-cpz-features/files/cz-firstboot.service"
 INSTALL="$ROOT/stage2/05-cardputerzero/01-run.sh"
 
 WORK=$(mktemp -d)
@@ -192,9 +193,32 @@ for u in lcd-console.service cz-splash.service; do
     grep -q "^After=.*$u" "$UNIT" && ok "ordered after $u (panel fb exists, console mapped)" \
         || bad "not ordered after $u"
 done
-grep -q '^Before=getty@tty1.service$' "$UNIT" \
+grep -qE '^Before=(.* )?getty@tty1\.service( .*)?$' "$UNIT" \
     && ok "ordered before getty@tty1, so the banner is drawn after the panel is known good" \
     || bad "not ordered before getty@tty1 - the login banner would be blinked away"
+# On a first boot getty never draws the prompt: cz-firstboot does, and that unit
+# is only ordered Before=getty@tty1 itself. Without this edge the two are
+# siblings here (both After=cz-splash, both Before=getty@tty1), so systemd runs
+# the blink concurrently with the Username/Password prompt - on the device
+# 2026-12-24, cz-splash unblanked at 16:26:08.60 and the cycle logged at
+# 16:26:09.71. A fresh flash always reaches the cycle, so it was every first
+# boot, not a race that occasionally won. Position in the list is not pinned:
+# either order of the two units expresses the same edge.
+grep -qE '^Before=(.* )?cz-firstboot\.service( .*)?$' "$UNIT" \
+    && ok "ordered before cz-firstboot, so the blink lands before the prompt is painted" \
+    || bad "not ordered before cz-firstboot - the blink races the first-boot prompt"
+# One-directional only. Before= back the other way is an ordering cycle, which
+# systemd resolves by dropping an edge arbitrarily and logging "Found ordering
+# cycle" - the guarantee would then be gone but the units would still start.
+# (After=cz-panel-reinit in cz-firstboot would be redundant, not a cycle.)
+grep -qE '^Before=.*cz-panel-reinit' "$FIRSTBOOT" \
+    && bad "cz-firstboot is ordered Before=cz-panel-reinit - that is an ordering cycle" \
+    || ok "cz-firstboot carries no edge back, so the ordering stays acyclic"
+# The edge is free on a normal boot only because firstboot is condition-gated.
+# Lose the condition and every boot would serialise the prompt behind the blink.
+grep -qF 'ConditionPathExists=!/var/lib/cz/firstboot-done' "$FIRSTBOOT" \
+    && ok "cz-firstboot is condition-gated, so the edge orders nothing once provisioned" \
+    || bad "cz-firstboot lost its condition: every boot would wait for the blink"
 grep -q '^StandardOutput=journal$' "$UNIT" \
     && ok "output goes to the journal (the original defect was invisible)" \
     || bad "output is not journalled"
