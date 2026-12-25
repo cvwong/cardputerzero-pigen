@@ -13,7 +13,9 @@
 # while" hints in 591f773 (2.10.3) - and the patch retired. One section below
 # asserts the timeouts and the hints are still there as upstream's own constants,
 # and that no local divergence has crept back in. dji4g is verbatim here too and
-# is patched at build time by 01-run.sh.
+# is patched at build time by 01-run.sh. Another section pins that the NOPASSWD
+# rule upstream's installer can write stays unreachable: this image is CLI-only
+# by target, ships no GUI and no sudoers drop-in, and never runs the installer.
 # Run: bash tests/cz-dji4ghub.sh
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -225,6 +227,100 @@ grep -qE '(^|[[:space:]])modemmanager-([[:space:]]|$)' \
     "$HERE/../stage2/01-sys-tweaks/00-packages" \
     && ok "ModemManager stays purged" \
     || bad "modemmanager- is gone: ModemManager would grab the AT ports"
+
+echo "=== no passwordless sudo rule reaches this image ==="
+# Upstream's installer writes /etc/sudoers.d/dji4g-hub granting NOPASSWD on
+# dji4g and the hotspot buttons - but only for a GUI install, and this image is
+# CLI-only by target. The grant is therefore unreachable here, which is the
+# state we want: the panel menus escalate through an interactive sudo and prompt
+# on the console. Pin the gating so a re-vendor cannot make the step
+# unconditional or flip the default, and pin our build so it never runs the
+# installer nor ships a drop-in of its own.
+grep -qF 'with_gui = args.target != "cardputer-zero"' "$APP_SRC/dji4ghub.py" \
+    && ok "install --target cardputer-zero defaults to CLI-only" \
+    || bad "the CLI-only default for our target is gone: install would deploy the GUI"
+grep -qF 'install.add_argument("--gui", dest="with_gui", action="store_true", default=None,' \
+     "$APP_SRC/dji4ghub.py" \
+    && ok "--gui stays opt-in (default=None, so the target decides)" \
+    || bad "--gui's default changed: the sudoers step could run unasked"
+# The guard has to precede anything that touches the filesystem, or the early
+# return is decoration. Ordered by line numbers measured from the extracted
+# body, not from literals copied in here.
+sbody=$(awk '/^    def step_sudoers\(/{f=1;next} f&&/^    def /{exit} f' "$APP_SRC/dji4ghub.py")
+if [ -n "$sbody" ]; then
+    printf '%s\n' "$sbody" | grep -qF 'CLI-only install: no passwordless sudo rule needed.' \
+        && ok "step_sudoers says why it skips the rule" \
+        || bad "step_sudoers lost its CLI-only explanation"
+    g=$(printf '%s\n' "$sbody" | grep -n 'if not self.with_gui:' | head -1 | cut -d: -f1)
+    m=$(printf '%s\n' "$sbody" | grep -n 'SUDOERS_DIR.mkdir' | head -1 | cut -d: -f1)
+    w=$(printf '%s\n' "$sbody" | grep -n 'render_sudoers(user)' | head -1 | cut -d: -f1)
+    if [ -n "$g" ] && [ -n "$m" ] && [ -n "$w" ] && [ "$g" -lt "$m" ] && [ "$g" -lt "$w" ]; then
+        ok "the CLI-only guard runs before anything is written (line $g < $m/$w)"
+    else
+        bad "the sudoers guard no longer precedes the write (guard ${g:-none}, mkdir ${m:-none}, write ${w:-none})"
+    fi
+else
+    bad "step_sudoers not found - upstream renamed it; re-read the installer"
+fi
+# One definition plus exactly one caller, and the ordering check above proves
+# that caller is the gated step. A second caller would be a new path to the rule.
+n=$(grep -c 'render_sudoers(' "$APP_SRC/dji4ghub.py")
+[ "$n" = 2 ] \
+    && ok "render_sudoers has one definition and one caller" \
+    || bad "expected def + 1 call of render_sudoers, found $n occurrences"
+# The GUI is the only consumer of the rule, and it cannot run here: python3-tk
+# is not installed and no GUI wrapper ships. So even an explicit --gui would
+# produce a broken desktop entry rather than a working privileged path.
+grep -qx 'python3-tk' "$PKGS" \
+    && bad "python3-tk is declared: the GUI could run, and with it the NOPASSWD path" \
+    || ok "python3-tk is absent, so the GUI that needs the rule cannot run"
+grep -q 'dji4g-gui' "$INSTALL" \
+    && bad "01-run.sh installs a GUI wrapper" \
+    || ok "no GUI wrapper is installed"
+# Our own build side: the files are install -D'd, the installer never runs, and
+# no stage drops anything into /etc/sudoers.d.
+# Comment lines are stripped first: 01-run.sh explains that a *later on-device*
+# `dji4ghub install` recognises the deployed copy, and that prose is not an
+# invocation. Only a real one would run the installer's steps at build time.
+n=$(grep -vE '^[[:space:]]*#' "$INSTALL" | grep -cE 'dji4ghub(\.py)?[[:space:]]+install')
+[ "$n" = 0 ] \
+    && ok "the build never runs dji4ghub install (only its comment mentions it)" \
+    || bad "$n non-comment line(s) in 01-run.sh run dji4ghub install"
+n=$(grep -rl 'sudoers' "$HERE"/../stage*/*/*-run.sh "$HERE"/../export-image/*/*-run.sh 2>/dev/null | wc -l)
+[ "$n" = 0 ] \
+    && ok "no stage run script mentions sudoers" \
+    || bad "$n stage run script(s) mention sudoers"
+n=$(find "$FILES" -iname '*sudoers*' 2>/dev/null | wc -l)
+[ "$n" = 0 ] \
+    && ok "no sudoers drop-in is vendored under files/" \
+    || bad "$n sudoers file(s) sit under files/ waiting to be installed"
+# Without the rule the menus prompt for the password, because dji4g_prefix
+# returns a bare ["sudo"] unless the caller passes noninteractive. Four of the
+# five such callers are inside the unshipped Tkinter section; the fifth is
+# _usb_mode_state's read-only AT+QCFG probe, reached only from the text menu
+# (never from the compact menu key d runs), and it returns None on failure so
+# the menu stays quiet instead of printing a misleading ECM hint.
+gui=$(grep -n '^# Tkinter GUI' "$APP_SRC/dji4ghub.py" | head -1 | cut -d: -f1)
+tot=$(grep -c 'noninteractive=True' "$APP_SRC/dji4ghub.py")
+pre=$(awk -v g="$gui" 'NR<g && /noninteractive=True/{n++} END{print n+0}' "$APP_SRC/dji4ghub.py")
+if [ -n "$gui" ] && [ "$tot" = 5 ] && [ "$pre" = 1 ]; then
+    ok "4 of the 5 sudo -n sites are inside the unshipped GUI, the other is _usb_mode_state"
+else
+    bad "sudo -n sites moved (total ${tot:-0}, before the GUI section ${pre:-0}, marker ${gui:-none})"
+fi
+ubody=$(awk '/^def _usb_mode_state\(/{f=1;next} f&&/^def /{exit} f' "$APP_SRC/dji4ghub.py")
+n=$(printf '%s\n' "$ubody" | grep -A1 'if not result.ok:' | grep -c 'return None')
+[ "$n" = 1 ] \
+    && ok "the one menu-side sudo -n probe degrades to None instead of erroring" \
+    || bad "_usb_mode_state no longer returns None when sudo -n is refused"
+ml=$(grep -n '^def menu_loop(' "$APP_SRC/dji4ghub.py" | head -1 | cut -d: -f1)
+cl=$(grep -n 'if _usb_mode_state() is False:' "$APP_SRC/dji4ghub.py" | head -1 | cut -d: -f1)
+nx=$(awk -v s="${ml:-0}" 'NR>s && /^def /{print NR; exit}' "$APP_SRC/dji4ghub.py")
+if [ -n "$ml" ] && [ -n "$cl" ] && [ -n "$nx" ] && [ "$cl" -gt "$ml" ] && [ "$cl" -lt "$nx" ]; then
+    ok "that probe is called only from the text menu, not the compact card key d runs"
+else
+    bad "_usb_mode_state's caller moved (menu_loop ${ml:-none}, call ${cl:-none}, next def ${nx:-none})"
+fi
 
 echo "=== the build-time dji4g patch has anchors to match (static) ==="
 # patch_dji4g_source matches these three definitions by regex and returns the
